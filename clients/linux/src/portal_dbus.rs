@@ -485,11 +485,25 @@ impl Input for RemoteInput {
 
 // ------------------------------------------------------------------ stop shortcut
 
+/// App id this client registers with the portal host registry. GlobalShortcuts
+/// is app-id gated (xdg-desktop-portal 1.20+): a host app must call
+/// org.freedesktop.host.portal.Registry.Register first, with a reverse-DNS id
+/// backed by an installed .desktop file, or CreateSession is refused.
+pub const APP_ID: &str = "io.github.walidboulanouar.Freefall";
+
 /// Bind the stop shortcut through the GlobalShortcuts portal and report its
 /// activations from a thread. Fails when the portal backend lacks it.
 pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
     const GS: &str = "org.freedesktop.portal.GlobalShortcuts";
     let mut p = Portal::connect()?;
+    // Best effort: portals before 1.20 have no Registry object.
+    let _ = p.conn.call_method(
+        Some(DESTINATION),
+        OBJECT,
+        Some("org.freedesktop.host.portal.Registry"),
+        "Register",
+        &(APP_ID, Options::new()),
+    );
     let session = p.create_session(GS)?;
     let token = p.token();
     let mut o = Options::new();

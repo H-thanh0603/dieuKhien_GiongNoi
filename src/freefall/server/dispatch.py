@@ -48,11 +48,11 @@ def crop_png(frame, a):
     return dict(png=base64.b64encode(buf.getvalue()).decode("ascii"), width=crop.width, height=crop.height)
 
 
-def stale(cmd, frame, latest, now):
+def stale(cmd, frame, latest, now, grace=1.5):
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
     point = target(cmd, frame)
-    if not point or latest is frame or now - frame.t <= 1.5:
+    if not point or latest is frame or now - frame.t <= grace:
         return False
     if (frame.width, frame.height, frame.meta.get("display")) != (
         latest.width,
@@ -198,7 +198,7 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
-        if stale(cmd, frame, s.ring.newest(), s.clock.now()):
+        if stale(cmd, frame, s.ring.newest(), s.clock.now(), grace=getattr(s.cfg, "stale_grace_s", 1.5)):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)

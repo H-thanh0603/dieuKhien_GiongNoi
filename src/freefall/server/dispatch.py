@@ -52,14 +52,17 @@ def stale(cmd, frame, latest, now, grace=1.5):
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
     point = target(cmd, frame)
-    if not point or latest is frame or now - frame.t <= grace:
+    if not point or latest is frame:
         return False
+    # A display switch or a resize is stale whatever the frame's age.
     if (frame.width, frame.height, frame.meta.get("display")) != (
         latest.width,
         latest.height,
         latest.meta.get("display"),
     ):
         return True
+    if now - frame.t <= grace:
+        return False
     if frame.jpeg == latest.jpeg:
         return False
     x, y = point["x"], point["y"]

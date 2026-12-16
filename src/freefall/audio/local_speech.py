@@ -202,6 +202,8 @@ def runtime_available() -> bool:
 
 def problem(spec: str) -> str | None:
     """Why this model cannot run now and what to do about it, or None."""
+    if spec not in MODELS:
+        return f"Unknown speech model {spec!r}; choose one of: {', '.join(sorted(MODELS))}"
     fix = f"Download it in Settings > Voice, or run: freefall speech-model install {spec}"
     if not python_supported():
         return UNSUPPORTED
@@ -342,9 +344,14 @@ class Model:
         if len(wave) < RATE // 10:
             return ""
         # The loaded model is shared. Override its default only for this utterance.
-        langs = MODELS[self.spec].languages
-        options = {"language": language_hint} if language_hint and (not langs or language_hint in langs) else self.options
-        return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
+        options = {"language": language_hint} if language_hint in MODELS[self.spec].languages else self.options
+        try:
+            return str(self.asr.recognize(wave, sample_rate=RATE, **options)).strip()
+        except Exception as exc:  # noqa: BLE001 - onnx_asr raises its own error types
+            if options is not self.options and "language" in str(exc).lower():
+                # The model does not know that language code: keep auto-detect.
+                return str(self.asr.recognize(wave, sample_rate=RATE)).strip()
+            raise LocalSpeechError(f"speech recognition failed: {exc}") from exc
 
 
 _model: Model | None = None

@@ -105,6 +105,8 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         # Per-app notes go into the planner prompt: a user who turned them off
         # keeps them off whatever a cloned repo says.
         "app_notes",
+        # A cloned repo must not widen the stale-target click guard.
+        "stale_grace_s",
     }
 )
 
@@ -330,6 +332,11 @@ def _checked(key: str, current: Any, value: Any) -> Any:
         return value
     if not ok:
         raise ValueError(f"config {key!r} must be {expected}, got {value!r}")
+    if key == "stale_grace_s" and ok:
+        import math
+
+        if not math.isfinite(value) or not 0.0 <= value <= 60.0:
+            raise ValueError(f"config {key!r} must be a finite number in [0, 60], got {value!r}")
     return value
 
 

@@ -221,6 +221,9 @@ mod linux {
                 };
                 let mut session = portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive)?;
                 let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, session.stream.node)?;
+                // Wait for the first frame before the session advertises displays:
+                // displays()/bounds() need the frame size when the portal omits it.
+                let _ = portal_dbus::latest_wait(frames.as_ref(), std::time::Duration::from_secs(5));
                 let session = std::rc::Rc::new(session);
                 let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target);
                 let input: Box<dyn Input> = if mode == Mode::Drive {

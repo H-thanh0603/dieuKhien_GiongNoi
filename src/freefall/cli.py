@@ -133,9 +133,7 @@ def _perm_checks_linux() -> list[tuple[str, str, str]]:
     import os
 
     rows = []
-    if os.environ.get("DISPLAY"):
-        rows.append(("Screen capture", "ok", "capture (mss over X11; XWayland only under Wayland)"))
-    elif os.environ.get("WAYLAND_DISPLAY"):
+    if os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland" or os.environ.get("WAYLAND_DISPLAY"):
         rows.append(
             (
                 "Screen capture",
@@ -143,6 +141,8 @@ def _perm_checks_linux() -> list[tuple[str, str, str]]:
                 "Wayland: use the freefall-linux Rust client (ScreenCast portal + PipeWire)",
             )
         )
+    elif os.environ.get("DISPLAY"):
+        rows.append(("Screen capture", "ok", "capture (mss over X11; XWayland only under Wayland)"))
     else:
         rows.append(("Screen capture", "limited", "no DISPLAY/WAYLAND_DISPLAY in this environment"))
     rows.append(

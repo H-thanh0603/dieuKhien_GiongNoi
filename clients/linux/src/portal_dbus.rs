@@ -341,7 +341,10 @@ impl PortalCapture {
     }
 }
 
-fn latest_wait(frames: &dyn FrameSource, timeout: Duration) -> Option<RawFrame> {
+/// Wait up to `timeout` for the first PipeWire frame (the compositor sends it
+/// asynchronously after Start; displays(), windows() and grab() all depend on
+/// the frame size when the portal did not report `size` itself).
+pub fn latest_wait(frames: &dyn FrameSource, timeout: Duration) -> Option<RawFrame> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
         if let Some(f) = frames.latest() {
@@ -446,7 +449,15 @@ impl Input for RemoteInput {
         }
         let s = &self.session;
         let handle = ObjectPath::from(&s.handle);
-        let origin = s.stream.position.unwrap_or([0, 0]);
+        // Full-screen streams sit at the monitor's origin in the logical
+        // desktop; the compositor's stream node is that monitor. In Private
+        // mode the stream is the window, always at [0, 0], so subtracting
+        // stream.position again would shift the click.
+        let origin = if target.is_none() {
+            s.stream.position.unwrap_or([0, 0])
+        } else {
+            [0, 0]
+        };
         for op in input::ops(events)? {
             match op {
                 Op::Motion { x, y } => s.notify(
@@ -496,14 +507,17 @@ pub const APP_ID: &str = "io.github.walidboulanouar.Freefall";
 pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
     const GS: &str = "org.freedesktop.portal.GlobalShortcuts";
     let mut p = Portal::connect()?;
-    // Best effort: portals before 1.20 have no Registry object.
-    let _ = p.conn.call_method(
+    // Best effort: portals before 1.20 have no Registry object, but a refusal
+    // on a modern portal is why CreateSession would fail next: say so.
+    if let Err(err) = p.conn.call_method(
         Some(DESTINATION),
         OBJECT,
         Some("org.freedesktop.host.portal.Registry"),
         "Register",
         &(APP_ID, Options::new()),
-    );
+    ) {
+        eprintln!("note: portal app id registration failed: {err}");
+    }
     let session = p.create_session(GS)?;
     let token = p.token();
     let mut o = Options::new();

@@ -30,23 +30,27 @@ def _monitors_from_mss() -> list[dict]:
 
 def displays_from_monitors(monitors: list[dict]) -> list[DisplayGeometry]:
     """mss monitor dicts (real ones, without the all-monitors entry) -> geometries."""
-    found: list[DisplayGeometry] = []
-    for i, mon in enumerate(monitors):
+    rects: list[tuple[float, float, float, float]] = []
+    for mon in monitors:
         width = float(mon.get("width") or 0)
         height = float(mon.get("height") or 0)
         if width <= 0 or height <= 0:
             continue
-        found.append(
-            DisplayGeometry(
-                display_id=i + 1,
-                x=float(mon.get("left") or 0),
-                y=float(mon.get("top") or 0),
-                width_pt=width,
-                height_pt=height,
-                scale=1.0,
-                is_main=i == 0,
-            )
+        rects.append((float(mon.get("left") or 0), float(mon.get("top") or 0), width, height))
+    # mss does not promise the primary monitor is first: the one at (0, 0) is.
+    main_idx = next((i for i, (x, y, _w, _h) in enumerate(rects) if x == 0 and y == 0), 0)
+    found = [
+        DisplayGeometry(
+            display_id=i + 1,
+            x=x,
+            y=y,
+            width_pt=w,
+            height_pt=h,
+            scale=1.0,
+            is_main=i == main_idx,
         )
+        for i, (x, y, w, h) in enumerate(rects)
+    ]
     found.sort(key=lambda d: (not d.is_main, d.x, d.y))
     return found
 

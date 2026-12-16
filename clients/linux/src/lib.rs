@@ -172,6 +172,17 @@ mod linux {
     }
 
     pub fn build(mode: Mode, private: Option<&str>) -> Result<Real, String> {
+        // Drive posts absolute pointer/keyboard input that cannot be confined
+        // to one window: Wayland gives no global window rect or focus owner,
+        // and X11 has a check/post race. Refuse instead of pretending.
+        if mode == Mode::Drive && private.is_some() {
+            return Err(
+                "drive mode cannot be confined to --private on Linux (no trustworthy focus/window owner; \
+                 Wayland has no global window geometry, X11 has a check/post race): use \
+                 --mode background --private NAME, or full-screen --mode drive --drive-consent"
+                    .into(),
+            );
+        }
         let server = display::detect(&|k| std::env::var(k).ok());
         let probe = ProcProbe;
         let (monitor, tx) = ChannelMonitor::new();
@@ -311,6 +322,12 @@ mod tests {
         assert!(poll().is_empty());
         #[cfg(not(target_os = "linux"))]
         assert!(real_backends(Mode::DryRun, None).err().unwrap().contains("Linux only"));
+    }
+
+    #[test]
+    fn private_drive_is_refused_on_linux() {
+        let err = real_backends(Mode::Drive, Some("gedit")).err().unwrap();
+        assert!(err.contains("cannot be confined"), "{err}");
     }
 
     #[test]

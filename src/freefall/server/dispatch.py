@@ -48,32 +48,52 @@ def crop_png(frame, a):
     return dict(png=base64.b64encode(buf.getvalue()).decode("ascii"), width=crop.width, height=crop.height)
 
 
-def stale(cmd, frame, latest, now, grace=1.5):
+def _patch_diff(a, b, x, y, radius=12):
+    """Mean absolute grayscale difference (0..255) in a patch around (x, y)."""
+    w, h = a.size
+    x, y = int(x), int(y)
+    box = (max(0, x - radius), max(0, y - radius), min(w, x + radius + 1), min(h, y + radius + 1))
+    if box[2] <= box[0] or box[3] <= box[1]:
+        return 0.0
+    pa = a.crop(box).convert("L").tobytes()
+    pb = b.crop(box).convert("L").tobytes()
+    return sum(abs(u - v) for u, v in zip(pa, pb)) / max(1, len(pa))
+
+
+def stale(cmd, frame, latest, now, grace=1.5, max_age=30.0, pixel_threshold=6.0):
     if cmd.verb in ELEMENT_REF_VERBS:
         return False  # the client re-reads the element itself before acting
     point = target(cmd, frame)
     if not point or latest is frame:
         return False
-    # A display switch or a resize is stale whatever the frame's age.
-    if (frame.width, frame.height, frame.meta.get("display")) != (
+    # A display switch, a resize or a moved Private-mode window is stale
+    # whatever the frame's age.
+    if (
+        frame.width,
+        frame.height,
+        frame.meta.get("display"),
+        frame.meta.get("region"),
+    ) != (
         latest.width,
         latest.height,
         latest.meta.get("display"),
+        latest.meta.get("region"),
     ):
         return True
-    if now - frame.t <= grace:
-        return False
+    age = now - frame.t
+    if age > max_age:
+        return True
     if frame.jpeg == latest.jpeg:
         return False
     x, y = point["x"], point["y"]
     u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
-    box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
-
-    def pixels(f):
-        with Image.open(BytesIO(f.jpeg)) as im:
-            return im.crop(box).tobytes()
-
-    return pixels(frame) != pixels(latest)
+    with Image.open(BytesIO(frame.jpeg)) as a, Image.open(BytesIO(latest.jpeg)) as b:
+        # Check the target and, for a drag, both ends: a change in the middle
+        # of a drag path is the content being dragged over, not the target.
+        diff = max(_patch_diff(a, b, x, y), _patch_diff(a, b, u, v))
+    if age <= grace:
+        return False
+    return diff >= pixel_threshold
 
 
 class WireGate(SafetyGate):
@@ -201,7 +221,14 @@ class WireSink(Executor):
                 s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
             return res
         s.validate_mode(s.mode)
-        if stale(cmd, frame, s.ring.newest(), s.clock.now(), grace=getattr(s.cfg, "stale_grace_s", 1.5)):
+        if stale(
+            cmd,
+            frame,
+            s.ring.newest(),
+            s.clock.now(),
+            grace=getattr(s.cfg, "stale_grace_s", 1.5),
+            max_age=getattr(s.cfg, "stale_max_age_s", 30.0),
+        ):
             return ExecResult(cmd, error="stale_target")
         if cmd.verb == "inspect":
             await s.emit("ink.draw", shape="rect", params=cmd.args, color="#4285ff", ttl_ms=1200)

@@ -267,6 +267,55 @@ def test_region_freshness():
     s.tasks.close()
 
 
+def _patch_frame(rect, size=(128, 96), seq=17, fill="black"):
+    from PIL import ImageDraw
+
+    img = Image.new("RGB", size, "white")
+    if rect:
+        ImageDraw.Draw(img).rectangle(rect, fill=fill)
+    buf = BytesIO()
+    img.save(buf, "JPEG")
+    return HEADER.pack(1, 0.5, seq) + buf.getvalue()
+
+
+def test_stale_ignores_small_change_but_not_moved_target():
+    # A 1-pixel caret / JPEG noise at the target: still usable after grace.
+    a = _patch_frame(None, seq=17)
+    b = _patch_frame((40, 40, 40, 40), seq=18, fill=(200, 200, 200))
+    old = Session(Config())
+    old.media(a)
+    f_old = old.ring.newest()
+    old.media(b)
+    cmd = parse_line("click 40 40")
+    assert not stale(cmd, f_old, old.ring.newest(), f_old.t + 12)
+    old.tasks.close()
+
+    # A dialog/button appearing at the target is stale after grace.
+    s = Session(Config())
+    s.media(_patch_frame(None, seq=17))
+    f_old = s.ring.newest()
+    s.media(_patch_frame((20, 20, 60, 60), seq=18))
+    assert stale(cmd, f_old, s.ring.newest(), f_old.t + 12)
+    # ... and a frame older than stale_max_age_s is stale even if nothing changed.
+    s.media(_patch_frame(None, seq=19))
+    assert stale(cmd, f_old, s.ring.newest(), f_old.t + 31, max_age=30)
+    s.tasks.close()
+
+
+def test_stale_checks_both_drag_ends_not_the_middle():
+    s = Session(Config())
+    s.media(_patch_frame(None, seq=17))
+    f_old = s.ring.newest()
+    # change only the middle of the drag path
+    s.media(_patch_frame((80, 40, 110, 70), seq=18))
+    cmd = parse_line("drag 40 40 40 90")
+    assert not stale(cmd, f_old, s.ring.newest(), f_old.t + 12)
+    # change the end point
+    s.media(_patch_frame((20, 80, 60, 96), seq=19))
+    assert stale(cmd, f_old, s.ring.newest(), f_old.t + 12)
+    s.tasks.close()
+
+
 def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
     from pathlib import Path
     from websockets.asyncio.client import connect

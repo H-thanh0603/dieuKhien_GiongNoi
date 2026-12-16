@@ -107,6 +107,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "app_notes",
         # A cloned repo must not widen the stale-target click guard.
         "stale_grace_s",
+        "stale_max_age_s",
     }
 )
 
@@ -177,13 +178,16 @@ class Config:
     exclude_bundle_ids: list[str] = field(default_factory=list)
 
     # brain
+    # Brain
     max_turns: int = 6
     max_seconds: float = 120.0
     max_tokens: int = 600
     # A coordinate command is refused as stale_target when the frame the model
-    # looked at is older than this and the screen near the target changed.
-    # Slow (reasoning) models need more than the default.
+    # looked at is older than `stale_grace_s` (small changes allowed) and the
+    # pixels near the target changed by `pixel_threshold` or more; a frame
+    # older than `stale_max_age_s` is always stale.
     stale_grace_s: float = 1.5
+    stale_max_age_s: float = 30.0
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
     coordinate_space: str = "auto"  # how the planner writes X Y: auto (per provider) | pixels | norm1000
@@ -332,11 +336,12 @@ def _checked(key: str, current: Any, value: Any) -> Any:
         return value
     if not ok:
         raise ValueError(f"config {key!r} must be {expected}, got {value!r}")
-    if key == "stale_grace_s" and ok:
+    if key in ("stale_grace_s", "stale_max_age_s") and ok:
         import math
 
-        if not math.isfinite(value) or not 0.0 <= value <= 60.0:
-            raise ValueError(f"config {key!r} must be a finite number in [0, 60], got {value!r}")
+        cap = 5.0 if key == "stale_grace_s" else 300.0
+        if not math.isfinite(value) or not 0.0 <= value <= cap:
+            raise ValueError(f"config {key!r} must be a finite number in [0, {cap:g}], got {value!r}")
     return value
 
 

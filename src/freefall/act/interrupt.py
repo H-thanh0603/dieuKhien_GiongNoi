@@ -67,6 +67,12 @@ class UserInputMonitor:
                     self.killswitch.trigger(self.error)
                 self._ready.set()
             return
+        if sys.platform.startswith("linux"):
+            self.error = (
+                "Linux CLI input monitor not shipped (Rust client: XInput2 on X11, GlobalShortcuts portal on Wayland)"
+            )
+            self._ready.set()
+            return
         self._run_quartz()
 
     def _run_quartz(self) -> None:

@@ -128,6 +128,39 @@ def _perm_checks_windows() -> list[tuple[str, str, str]]:
     return rows
 
 
+def _perm_checks_linux() -> list[tuple[str, str, str]]:
+    """Linux has no TCC; X11 capture works from the Python CLI, Wayland needs the Rust client."""
+    import os
+
+    rows = []
+    if os.environ.get("DISPLAY"):
+        rows.append(("Screen capture", "ok", "capture (mss over X11; XWayland only under Wayland)"))
+    elif os.environ.get("WAYLAND_DISPLAY"):
+        rows.append(
+            (
+                "Screen capture",
+                "limited",
+                "Wayland: use the freefall-linux Rust client (ScreenCast portal + PipeWire)",
+            )
+        )
+    else:
+        rows.append(("Screen capture", "limited", "no DISPLAY/WAYLAND_DISPLAY in this environment"))
+    rows.append(
+        (
+            "Input injection",
+            "limited",
+            "--live via the freefall-linux Rust client (XTest / RemoteDesktop portal)",
+        )
+    )
+    try:
+        import sounddevice  # noqa: F401
+
+        rows.append(("Microphone", "ok", "--voice (optional extra installed)"))
+    except Exception:
+        rows.append(("Microphone", "not checked", "--voice needs pip install 'freefall[voice]'"))
+    return rows
+
+
 def _perm_checks_macos() -> list[tuple[str, str, str]]:
     rows = []
     try:
@@ -161,6 +194,8 @@ def _perm_checks_macos() -> list[tuple[str, str, str]]:
 def _perm_checks() -> list[tuple[str, str, str]]:
     if sys.platform == "win32":
         return _perm_checks_windows()
+    if sys.platform.startswith("linux"):
+        return _perm_checks_linux()
     return _perm_checks_macos()
 
 
@@ -684,7 +719,12 @@ async def _run_async(args, cfg: Config) -> int:
         tele.close()
         return 2
     killswitch = KillSwitch()
-    exec_backend = make_input_backend(live)
+    try:
+        exec_backend = make_input_backend(live)
+    except RuntimeError as exc:
+        out(str(exc))
+        tele.close()
+        return 2
     executor = Executor(exec_backend, clock, killswitch, live=live)
     call_soon = asyncio.get_running_loop().call_soon_threadsafe
 

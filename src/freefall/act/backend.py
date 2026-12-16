@@ -12,6 +12,11 @@ def live_backend():
         from .windows import WindowsBackend
 
         return WindowsBackend()
+    if sys.platform.startswith("linux"):
+        raise RuntimeError(
+            "Python CLI --live input is not shipped on Linux; "
+            "use the freefall-linux Rust client (XTest / RemoteDesktop portal) against `freefall serve`"
+        )
     from .quartz import QuartzBackend
 
     return QuartzBackend()

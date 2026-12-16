@@ -341,6 +341,19 @@ impl PortalCapture {
     }
 }
 
+fn latest_wait(frames: &dyn FrameSource, timeout: Duration) -> Option<RawFrame> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if let Some(f) = frames.latest() {
+            return Some(f);
+        }
+        if std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 impl Capture for PortalCapture {
     fn displays(&self) -> Vec<DisplayInfo> {
         let Some(b) = self.bounds() else { return Vec::new() };
@@ -366,7 +379,10 @@ impl Capture for PortalCapture {
     }
 
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
-        let f = self.frames.latest().ok_or("no frame from the compositor yet")?;
+        // The first PipeWire frame arrives a moment after the stream connects;
+        // wait for it instead of failing the session at once.
+        let f = latest_wait(self.frames.as_ref(), Duration::from_secs(5))
+            .ok_or("no frame from the compositor after 5 s (ScreenCast started, PipeWire sent nothing)")?;
         let bounds = self.bounds().ok_or("unknown stream size")?;
         let rgb = pixels::to_rgb(&f.data, f.width, f.height, f.stride, f.format)?;
         let full = Canvas {

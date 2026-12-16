@@ -229,7 +229,13 @@ mod linux {
                     Box::new(input::ElementsOnly)
                 };
                 // No bound stop shortcut means no monitor: acting modes are refused.
-                let monitor = portal_dbus::start_shortcut_monitor(tx).ok().map(|_| monitor);
+                let monitor = match portal_dbus::start_shortcut_monitor(tx) {
+                    Ok(()) => Some(monitor),
+                    Err(err) => {
+                        eprintln!("note: the stop shortcut could not be bound: {err}");
+                        None
+                    }
+                };
                 Ok(Real {
                     backends: Backends {
                         capture: Box::new(capture),

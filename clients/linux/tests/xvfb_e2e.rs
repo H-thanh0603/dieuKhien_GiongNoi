@@ -222,6 +222,8 @@ fn xvfb_end_to_end() {
             private: Some("freefall-fixture".into()),
             fake: false,
             seconds: 20,
+            drive_consent: false,
+            confirm: false,
         };
         assert!(real.monitor.is_some(), "the XInput2 monitor started");
         let monitor = freefall_linux::require_monitor(Mode::DryRun, real.monitor).unwrap();

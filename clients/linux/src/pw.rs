@@ -19,22 +19,47 @@ use pw::spa::pod::Pod;
 use crate::pixels::PixelFormat;
 use crate::portal_dbus::{FrameSource, RawFrame};
 
-type Latest = Arc<Mutex<Option<RawFrame>>>;
+type Shared = Arc<Mutex<StreamStateData>>;
+
+#[derive(Default)]
+struct StreamStateData {
+    latest: Option<RawFrame>,
+    /// Set when PipeWire reports a terminal state (Error / Unconnected).
+    error: Option<String>,
+}
 
 pub struct PipeWireFrames {
-    latest: Latest,
+    state: Shared,
     stop: pw::channel::Sender<()>,
+    done: std::sync::mpsc::Receiver<()>,
+    handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl FrameSource for PipeWireFrames {
     fn latest(&self) -> Option<RawFrame> {
-        self.latest.lock().ok()?.clone()
+        let s = self.state.lock().ok()?;
+        // A dead stream must not hand out its last frame forever.
+        if s.error.is_some() {
+            return None;
+        }
+        s.latest.clone()
+    }
+
+    fn dead(&self) -> Option<String> {
+        self.state.lock().ok().and_then(|s| s.error.clone())
     }
 }
 
 impl Drop for PipeWireFrames {
     fn drop(&mut self) {
         let _ = self.stop.send(());
+        // Give the loop a moment to quit, then reap the thread; never block
+        // forever on a wedged PipeWire.
+        if self.done.recv_timeout(std::time::Duration::from_secs(2)).is_ok() {
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
     }
 }
 
@@ -55,11 +80,12 @@ struct Negotiated {
 impl PipeWireFrames {
     pub fn start(fd: zbus::zvariant::OwnedFd, node: u32) -> Result<PipeWireFrames, String> {
         let fd: std::os::fd::OwnedFd = fd.into();
-        let latest: Latest = Arc::new(Mutex::new(None));
+        let state: Shared = Arc::new(Mutex::new(StreamStateData::default()));
         let (stop, stop_rx) = pw::channel::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
-        let shared = latest.clone();
-        std::thread::Builder::new()
+        let shared = state.clone();
+        let handle = std::thread::Builder::new()
             .name("freefall-pipewire".into())
             .spawn(move || {
                 let fail = |tx: &std::sync::mpsc::Sender<Result<(), String>>, e: pw::Error| {
@@ -90,10 +116,22 @@ impl PipeWireFrames {
                     Ok(s) => s,
                     Err(e) => return fail(&ready_tx, e),
                 };
+                let shared_state = shared.clone();
                 let listener = stream
                     .add_local_listener_with_user_data(Negotiated {
                         format: None,
                         size: [0, 0],
+                    })
+                    .state_changed(move |_, _n, _old, new| {
+                        let err = match new {
+                            pw::stream::StreamState::Error(msg) => msg,
+                            pw::stream::StreamState::Unconnected => "stream unconnected".to_string(),
+                            _ => return,
+                        };
+                        if let Ok(mut s) = shared_state.lock() {
+                            s.error = Some(err);
+                            s.latest = None;
+                        }
                     })
                     .param_changed(|_, n, id, param| {
                         let Some(param) = param else { return };
@@ -136,7 +174,7 @@ impl PipeWireFrames {
                             data: bytes[offset..end].to_vec(),
                         };
                         if let Ok(mut l) = shared.lock() {
-                            *l = Some(frame);
+                            l.latest = Some(frame);
                         }
                     })
                     .register();
@@ -220,9 +258,15 @@ impl PipeWireFrames {
                 let _stop = stop_rx.attach(mainloop.loop_(), move |_| quit.quit());
                 let _ = ready_tx.send(Ok(()));
                 mainloop.run();
+                let _ = done_tx.send(());
             })
             .map_err(|e| format!("pipewire thread: {e}"))?;
         ready_rx.recv().map_err(|_| "pipewire thread ended".to_string())??;
-        Ok(PipeWireFrames { latest, stop })
+        Ok(PipeWireFrames {
+            state,
+            stop,
+            done: done_rx,
+            handle: Some(handle),
+        })
     }
 }

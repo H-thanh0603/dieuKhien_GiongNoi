@@ -132,6 +132,9 @@ pub enum ConfirmPolicy {
     #[default]
     Deny,
     Approve,
+    /// Ask the user on the terminal (y/yes approves; anything else, EOF,
+    /// timeout or Esc twice denies).
+    Ask,
 }
 
 /// May a command with `cmd_mode` run in a session in `session_mode`?

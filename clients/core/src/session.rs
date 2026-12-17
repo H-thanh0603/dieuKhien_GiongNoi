@@ -304,7 +304,12 @@ impl<T: Transport> Client<T> {
                 self.send(ev::COMMAND_RESULTS, &CommandResults { results })?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let approved = !self.stopped
+                    && match self.cfg.confirm {
+                        ConfirmPolicy::Approve => true,
+                        ConfirmPolicy::Deny => false,
+                        ConfirmPolicy::Ask => self.ask_confirm(&r.summary),
+                    };
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -442,6 +447,43 @@ impl<T: Transport> Client<T> {
     /// every command.
     pub fn set_user_monitor(&mut self, monitor: UserMonitor) {
         self.monitor = Some(monitor);
+    }
+
+    /// Ask the user on the terminal whether a risky command may run
+    /// (ConfirmPolicy::Ask). The read happens on a thread so the session keeps
+    /// pumping: Esc twice (poll_user) stops everything and denies, and the
+    /// wait gives up after 60 s. A non-terminal stdin denies at once.
+    fn ask_confirm(&mut self, summary: &str) -> bool {
+        use std::io::{IsTerminal, Write};
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+
+        if !std::io::stdin().is_terminal() {
+            return false;
+        }
+        let clean: String = summary.chars().filter(|c| !c.is_control()).take(300).collect();
+        eprint!("\n⚖️  Freefall xin xác nhận: {clean}\nĐồng ý chạy? [y/N] ");
+        let _ = std::io::stderr().flush();
+        let (tx, rx) = channel::<bool>();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let ok = std::io::stdin().read_line(&mut line).is_ok();
+            let _ = tx.send(ok && matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"));
+        });
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(answer) => return answer && !self.stopped,
+                Err(RecvTimeoutError::Timeout) => {
+                    if !matches!(self.poll_user(), Ok(Decision::Ignore)) {
+                        return false;
+                    }
+                    if self.stopped || Instant::now() >= deadline {
+                        return false;
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => return false,
+            }
+        }
     }
 
     /// Feed everything the user did since the last poll to the session.

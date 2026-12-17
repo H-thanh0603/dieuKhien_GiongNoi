@@ -12,7 +12,7 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use freefall_client_core::backend::{Capture, Frame, Input};
-use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::{CapturePlan, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{DisplayInfo, Mode};
 use zbus::blocking::Connection;
@@ -153,7 +153,12 @@ impl Portal {
         o.insert("types", Value::from(portal::source_type(private)));
         o.insert("multiple", Value::from(false));
         o.insert("cursor_mode", Value::from(portal::CURSOR_EMBEDDED));
-        if self.request(SC, "SelectSources", &token, &(&handle, o)).is_err() {
+        if let Err(err) = self.request(SC, "SelectSources", &token, &(&handle, o)) {
+            // Only an unsupported option (the embedded cursor) is worth a
+            // retry without it; never retry a cancel, a timeout or a hang-up.
+            if err.contains("cancelled") || err.contains("did not answer") || err.contains("went away") {
+                return Err(err);
+            }
             // Some backends do not offer an embedded cursor: ask without it.
             let token = self.token();
             let mut o = Options::new();
@@ -307,6 +312,11 @@ pub struct RawFrame {
 
 pub trait FrameSource {
     fn latest(&self) -> Option<RawFrame>;
+    /// Why the stream stopped producing frames (compositor ended sharing,
+    /// PipeWire error), or None while it still may deliver a frame.
+    fn dead(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Capture over a portal stream.
@@ -350,6 +360,9 @@ pub fn latest_wait(frames: &dyn FrameSource, timeout: Duration) -> Option<RawFra
         if let Some(f) = frames.latest() {
             return Some(f);
         }
+        if frames.dead().is_some() {
+            return None;
+        }
         if std::time::Instant::now() >= deadline {
             return None;
         }
@@ -384,8 +397,10 @@ impl Capture for PortalCapture {
     fn grab(&mut self, _display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         // The first PipeWire frame arrives a moment after the stream connects;
         // wait for it instead of failing the session at once.
-        let f = latest_wait(self.frames.as_ref(), Duration::from_secs(5))
-            .ok_or("no frame from the compositor after 5 s (ScreenCast started, PipeWire sent nothing)")?;
+        let f = latest_wait(self.frames.as_ref(), Duration::from_secs(5)).ok_or_else(|| match self.frames.dead() {
+            Some(why) => format!("capture lost: {why}"),
+            None => "no frame from the compositor after 5 s (ScreenCast started, PipeWire sent nothing)".to_string(),
+        })?;
         let bounds = self.bounds().ok_or("unknown stream size")?;
         let rgb = pixels::to_rgb(&f.data, f.width, f.height, f.stride, f.format)?;
         let full = Canvas {
@@ -425,11 +440,60 @@ impl Capture for PortalCapture {
 /// compositor's dialog).
 pub struct RemoteInput {
     session: Rc<PortalSession>,
+    held: Held,
 }
 
 impl RemoteInput {
     pub fn new(session: Rc<PortalSession>) -> Self {
-        RemoteInput { session }
+        RemoteInput {
+            session,
+            held: Held::default(),
+        }
+    }
+
+    /// Post planned events one at a time, recording what stays held.
+    fn emit_events(&mut self, events: &[PlannedEvent]) -> Result<(), String> {
+        let s = &self.session;
+        let handle = ObjectPath::from(&s.handle);
+        // Full-screen streams sit at the monitor's origin in the logical
+        // desktop; the compositor's stream node is that monitor.
+        let origin = s.stream.position.unwrap_or([0, 0]);
+        for e in events {
+            for op in input::ops(std::slice::from_ref(e))? {
+                match op {
+                    Op::Motion { x, y } => s.notify(
+                        "NotifyPointerMotionAbsolute",
+                        &(
+                            &handle,
+                            Options::new(),
+                            s.stream.node,
+                            x - origin[0] as f64,
+                            y - origin[1] as f64,
+                        ),
+                    )?,
+                    Op::Button { button, press } => s.notify(
+                        "NotifyPointerButton",
+                        &(&handle, Options::new(), keysyms::evdev_button(button), press as u32),
+                    )?,
+                    Op::Scroll { x_button, count } => {
+                        let axis: u32 = if x_button >= 6 { 1 } else { 0 };
+                        let steps = if x_button == 4 || x_button == 6 {
+                            -(count as i32)
+                        } else {
+                            count as i32
+                        };
+                        s.notify("NotifyPointerAxisDiscrete", &(&handle, Options::new(), axis, steps))?
+                    }
+                    Op::Key { keysym, press } => s.notify(
+                        "NotifyKeyboardKeysym",
+                        &(&handle, Options::new(), keysym as i32, press as u32),
+                    )?,
+                    Op::Sleep { ms } => std::thread::sleep(std::time::Duration::from_millis(ms)),
+                }
+            }
+            self.held.apply(e);
+        }
+        Ok(())
     }
 }
 
@@ -447,50 +511,39 @@ impl Input for RemoteInput {
         if mode != Mode::Drive {
             return input::ElementsOnly.post(events, mode, target);
         }
-        let s = &self.session;
-        let handle = ObjectPath::from(&s.handle);
-        // Full-screen streams sit at the monitor's origin in the logical
-        // desktop; the compositor's stream node is that monitor. In Private
-        // mode the stream is the window, always at [0, 0], so subtracting
-        // stream.position again would shift the click.
-        let origin = if target.is_none() {
-            s.stream.position.unwrap_or([0, 0])
-        } else {
-            [0, 0]
-        };
-        for op in input::ops(events)? {
-            match op {
-                Op::Motion { x, y } => s.notify(
-                    "NotifyPointerMotionAbsolute",
-                    &(
-                        &handle,
-                        Options::new(),
-                        s.stream.node,
-                        x - origin[0] as f64,
-                        y - origin[1] as f64,
-                    ),
-                )?,
-                Op::Button { button, press } => s.notify(
-                    "NotifyPointerButton",
-                    &(&handle, Options::new(), keysyms::evdev_button(button), press as u32),
-                )?,
-                Op::Scroll { x_button, count } => {
-                    let axis: u32 = if x_button >= 6 { 1 } else { 0 };
-                    let steps = if x_button == 4 || x_button == 6 {
-                        -(count as i32)
-                    } else {
-                        count as i32
-                    };
-                    s.notify("NotifyPointerAxisDiscrete", &(&handle, Options::new(), axis, steps))?
-                }
-                Op::Key { keysym, press } => s.notify(
-                    "NotifyKeyboardKeysym",
-                    &(&handle, Options::new(), keysym as i32, press as u32),
-                )?,
-                Op::Sleep { ms } => std::thread::sleep(std::time::Duration::from_millis(ms)),
-            }
-        }
+        self.emit_events(events)?;
         Ok("hid-events")
+    }
+
+    fn held(&self) -> Vec<String> {
+        self.held.names()
+    }
+
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        let events = self.held.release_events();
+        if events.is_empty() {
+            return Ok(Vec::new());
+        }
+        let names = self.held.names();
+        self.emit_events(&events)?;
+        Ok(names)
+    }
+
+    fn let_go(&mut self) -> Result<Vec<String>, String> {
+        let events = self.held.let_go_events();
+        if events.is_empty() {
+            return Ok(Vec::new());
+        }
+        let names = self.held.names();
+        self.emit_events(&events)?;
+        Ok(names)
+    }
+}
+
+impl Drop for RemoteInput {
+    fn drop(&mut self) {
+        // Never leave a key or button held down when the client exits.
+        let _ = Input::let_go(self);
     }
 }
 

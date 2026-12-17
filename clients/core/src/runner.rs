@@ -32,6 +32,8 @@ pub struct Args {
     pub drive_consent: bool,
     /// Approve the brain's confirmation prompts instead of denying them.
     pub confirm: bool,
+    /// Ask y/N on the terminal for each confirmation prompt.
+    pub ask_confirm: bool,
 }
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
@@ -44,6 +46,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         seconds: 30,
         drive_consent: false,
         confirm: false,
+        ask_confirm: false,
     };
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -57,6 +60,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--fake" => a.fake = true,
             "--drive-consent" => a.drive_consent = true,
             "--confirm" => a.confirm = true,
+            "--ask-confirm" => a.ask_confirm = true,
             "--help" | "-h" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
         }
@@ -77,7 +81,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME] [--seconds N] [--drive-consent] [--confirm]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME] [--seconds N] [--drive-consent] [--confirm|--ask-confirm]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -175,7 +179,9 @@ pub fn run_with_output(
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
     cfg.drive_consent = a.drive_consent;
-    if a.confirm {
+    if a.ask_confirm {
+        cfg.confirm = ConfirmPolicy::Ask;
+    } else if a.confirm {
         cfg.confirm = ConfirmPolicy::Approve;
     }
     if let Some(name) = &a.private {
@@ -329,6 +335,8 @@ mod tests {
             (consented.mode, consented.drive_consent, consented.confirm),
             (Mode::Drive, true, true)
         );
+        let asking = parse_args(&s(&["--mode", "drive", "--drive-consent", "--ask-confirm"])).unwrap();
+        assert!(asking.ask_confirm && !asking.confirm);
         assert!(
             parse_args(&s(&["--mode", "dry-run", "--drive-consent"]))
                 .unwrap()

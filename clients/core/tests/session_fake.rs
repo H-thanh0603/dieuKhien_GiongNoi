@@ -563,3 +563,83 @@ fn client_state_never_names_another_app() {
     c.send_state(vec![], Point { x: 1.0, y: 2.0 }, Some(APP)).unwrap();
     assert_eq!(brain.expect("client.state")["frontmost_app"], json!("FixtureApp"));
 }
+
+#[test]
+fn wait_really_waits_outside_dry_run() {
+    let (mut c, mut brain, _h) = session(Mode::Guide, false);
+    let start = std::time::Instant::now();
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "w1", "line": "wait 150", "mode": "guide"}]),
+    );
+    assert_eq!(r[0]["observed"]["via"], json!("noop"));
+    assert!(start.elapsed() >= Duration::from_millis(150));
+}
+
+#[test]
+fn live_mode_streams_the_microphone_and_prints_each_turn() {
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    let args: Vec<String> = ["--live", "--seconds", "1", "--idle", "0"].map(String::from).to_vec();
+    let mut a = freefall_client_core::runner::parse_args(&args).unwrap();
+    // A silent WAV stands in for the microphone.
+    let wav = std::env::temp_dir().join(format!("freefall-live-{}.wav", std::process::id()));
+    let mut bytes = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+    bytes.extend(24_000u32.to_le_bytes());
+    bytes.extend(48_000u32.to_le_bytes());
+    bytes.extend([2, 0, 16, 0]);
+    bytes.extend(b"data\x02\0\0\0\0\0");
+    std::fs::write(&wav, bytes).unwrap();
+    a.mic_file = Some(wav.to_string_lossy().into_owned());
+
+    brain.say("live.state", json!({"on": true, "provider": "fake:fixture"}));
+    brain.say("live.transcript", json!({"role": "user", "text": "mở", "final": false}));
+    brain.say(
+        "live.transcript",
+        json!({"role": "user", "text": "mở cài đặt", "final": true}),
+    );
+    brain.say(
+        "live.transcript",
+        json!({"role": "agent", "text": "xong", "final": true}),
+    );
+    let mut lines = Vec::new();
+    freefall_client_core::live::run(&mut c, &a, &mut |l| lines.push(l)).unwrap();
+    std::fs::remove_file(&wav).unwrap();
+
+    assert_eq!(brain.expect("live.start")["speak"], json!(true));
+    let (mut audio, mut stopped) = (0, false);
+    while let Some(m) = brain.0.recv(Duration::from_millis(20)).unwrap() {
+        match m {
+            Incoming::Binary(b) => {
+                if media::decode(&b).unwrap().0 == media::MediaKind::AudioIn {
+                    audio += 1;
+                }
+            }
+            Incoming::Text(t) => stopped |= t.contains("\"live.stop\""),
+            Incoming::Closed => break,
+        }
+    }
+    assert!(audio >= 5, "{audio} audio chunks");
+    assert!(stopped);
+    assert!(lines.contains(&"🗣  bạn: mở cài đặt".to_string()), "{lines:?}");
+    assert!(lines.contains(&"🤖 freefall: xong".to_string()), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.ends_with("bạn: mở")), "{lines:?}");
+}
+
+#[test]
+fn the_agent_voice_is_kept_for_the_speaker() {
+    let (mut c, mut brain, _h) = session(Mode::DryRun, false);
+    brain
+        .0
+        .send_binary(media::encode(media::MediaKind::VoiceOut, 1.0, 1, &[1, 2]))
+        .unwrap();
+    brain.say("live.activity", json!({"who": "agent", "interrupted": true}));
+    c.pump(Duration::from_millis(100)).unwrap();
+    let event = c.pump(Duration::from_millis(100)).unwrap();
+    assert!(matches!(
+        event,
+        Some(freefall_client_core::protocol::BrainEvent::LiveActivity { interrupted: true })
+    ));
+    assert_eq!(c.take_voice(), vec![vec![1, 2]]);
+    assert!(c.take_voice().is_empty());
+}

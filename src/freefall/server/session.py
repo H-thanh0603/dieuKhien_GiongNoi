@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import math
 import struct
 import sys
@@ -510,6 +511,10 @@ class Session:
                     raise ValueError("invalid replay flag")
                 # Typed by the user, unless it is a History replay: a replayed
                 # title may be model text, so it never becomes a user task.
+                if self.live is not None and not replay and os.environ.get("FREEFALL_LIVE_OPEN") == "1":
+                    # One assistant for voice and keyboard: it has the tools.
+                    await self.live.typed(str(d["text"]))
+                    return
                 await self.start(d["text"], user=not replay)
             case "client.state":
                 held = d.get("held", [])

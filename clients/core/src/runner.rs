@@ -34,7 +34,24 @@ pub struct Args {
     pub confirm: bool,
     /// Ask y/N on the terminal for each confirmation prompt.
     pub ask_confirm: bool,
+    /// Ask in a desktop dialog for each confirmation prompt.
+    pub dialog_confirm: bool,
+    /// Live mode: stream microphone and screen until stopped.
+    pub live: bool,
+    /// Live mode ends after this many seconds with nothing said or done (0: never).
+    pub idle: u64,
+    /// Live model, `vendor:model`; the brain's configured one by default.
+    pub live_provider: Option<String>,
+    /// Play a WAV (PCM16 24 kHz mono) instead of the microphone (tests).
+    pub mic_file: Option<String>,
+    /// Play the live model's voice.
+    pub speak: bool,
+    /// Live mode: keep the microphone open while the reply plays (headphones).
+    pub barge_in: bool,
 }
+
+const LIVE_SECONDS: u64 = 900;
+const LIVE_IDLE: u64 = 120;
 
 pub fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut a = Args {
@@ -47,7 +64,15 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         drive_consent: false,
         confirm: false,
         ask_confirm: false,
+        dialog_confirm: false,
+        live: false,
+        idle: LIVE_IDLE,
+        live_provider: None,
+        mic_file: None,
+        speak: true,
+        barge_in: false,
     };
+    let mut seconds_given = false;
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let mut value = || it.next().cloned().ok_or(format!("{flag} needs a value"));
@@ -56,7 +81,17 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--text" => a.text = Some(value()?),
             "--mode" => a.mode = Mode::parse(&value()?).ok_or("mode is dry-run, background, guide or drive")?,
             "--private" => a.private = Some(value()?),
-            "--seconds" => a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?,
+            "--seconds" => {
+                a.seconds = value()?.parse().map_err(|_| "seconds must be a number")?;
+                seconds_given = true;
+            }
+            "--live" => a.live = true,
+            "--idle" => a.idle = value()?.parse().map_err(|_| "idle must be a number")?,
+            "--live-provider" => a.live_provider = Some(value()?),
+            "--mic-file" => a.mic_file = Some(value()?),
+            "--no-speak" => a.speak = false,
+            "--barge-in" => a.barge_in = true,
+            "--dialog-confirm" => a.dialog_confirm = true,
             "--fake" => a.fake = true,
             "--drive-consent" => a.drive_consent = true,
             "--confirm" => a.confirm = true,
@@ -78,10 +113,18 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     if a.text.as_ref().is_some_and(|text| text.trim().is_empty()) {
         return Err("--text needs a non-empty request".into());
     }
+    if a.live {
+        if a.text.is_some() {
+            return Err("--live listens to the microphone: leave out --text".into());
+        }
+        if !seconds_given {
+            a.seconds = LIVE_SECONDS;
+        }
+    }
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME] [--seconds N] [--drive-consent] [--confirm|--ask-confirm]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME] [--seconds N] [--drive-consent] [--confirm|--ask-confirm|--dialog-confirm] [--live [--idle N] [--live-provider SPEC] [--mic-file WAV]]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {
@@ -179,7 +222,9 @@ pub fn run_with_output(
     let mut cfg = ClientConfig::new(client_name);
     cfg.mode = a.mode;
     cfg.drive_consent = a.drive_consent;
-    if a.ask_confirm {
+    if a.dialog_confirm {
+        cfg.confirm = ConfirmPolicy::Dialog;
+    } else if a.ask_confirm {
         cfg.confirm = ConfirmPolicy::Ask;
     } else if a.confirm {
         cfg.confirm = ConfirmPolicy::Approve;
@@ -195,8 +240,15 @@ pub fn run_with_output(
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
     let created = c.start(Duration::from_secs(5))?;
-    output(format!("session {} with {}", created.session, created.brain));
+    if !a.live {
+        output(format!("session {} with {}", created.session, created.brain));
+    }
     c.capture_once()?;
+    if a.live {
+        let outcome = crate::live::run(&mut c, a, &mut output);
+        c.release_input();
+        return outcome;
+    }
     let outcome = match &a.text {
         None => Ok(()), // a connection check
         Some(text) => {

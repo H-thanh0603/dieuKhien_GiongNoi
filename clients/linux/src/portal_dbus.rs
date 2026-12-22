@@ -19,6 +19,7 @@ use zbus::blocking::Connection;
 use zbus::proxy::CacheProperties;
 use zbus::zvariant::{ObjectPath, OwnedFd, OwnedObjectPath, OwnedValue, Value};
 
+use crate::clipboard::{self, Segment};
 use crate::input::{self, Op};
 use crate::keysyms;
 use crate::monitor;
@@ -458,7 +459,31 @@ impl RemoteInput {
         // Full-screen streams sit at the monitor's origin in the logical
         // desktop; the compositor's stream node is that monitor.
         let origin = s.stream.position.unwrap_or([0, 0]);
+        let pasting = events.iter().any(|e| matches!(e, PlannedEvent::Unicode { .. })) && clipboard::enabled();
+        let key = |keysym: u32, press: bool| {
+            s.notify(
+                "NotifyKeyboardKeysym",
+                &(&handle, Options::new(), keysym as i32, press as u32),
+            )
+        };
         for e in events {
+            if pasting && let PlannedEvent::Unicode { text } = e {
+                for segment in clipboard::segments(text)? {
+                    match segment {
+                        Segment::Key(k) => key(k, true).and_then(|()| key(k, false))?,
+                        Segment::Paste(run) => clipboard::paste(&run, || {
+                            const SHIFT: u32 = 0xffe1;
+                            const INSERT: u32 = 0xff63;
+                            let pressed = key(SHIFT, true)
+                                .and_then(|()| key(INSERT, true))
+                                .and_then(|()| key(INSERT, false));
+                            // Never leave Shift held, whatever failed.
+                            key(SHIFT, false).and(pressed)
+                        })?,
+                    }
+                }
+                continue;
+            }
             for op in input::ops(std::slice::from_ref(e))? {
                 match op {
                     Op::Motion { x, y } => s.notify(

@@ -64,6 +64,10 @@ class LiveSessionConfig:
     response_modalities: tuple[str, ...] = ("AUDIO",)
     output_audio_transcription: bool = True
     input_audio_transcription: bool = False
+    # BCP-47 hint for what the user speaks ("vi-VN"); empty lets the model guess.
+    input_language: str | None = None
+    # A prebuilt voice for the spoken replies ("Kore"); None is the model's own.
+    voice_name: str | None = None
     audio_sample_rate: int = DEFAULT_AUDIO_SAMPLE_RATE
     max_fps: float = MAX_VIDEO_FPS
     # Context window compression keeps audio+video sessions running past 2 min.
@@ -105,6 +109,8 @@ def build_setup_message(
     }
     if max_tokens is not None and max_tokens > 0:
         gen_cfg["maxOutputTokens"] = max_tokens
+    if cfg.voice_name:
+        gen_cfg["speechConfig"] = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": cfg.voice_name}}}
     if cfg.media_resolution:
         gen_cfg["mediaResolution"] = cfg.media_resolution
     if cfg.thinking_level:
@@ -135,7 +141,8 @@ def build_setup_message(
     if cfg.output_audio_transcription:
         setup["outputAudioTranscription"] = {}
     if cfg.input_audio_transcription:
-        setup["inputAudioTranscription"] = {}
+        codes = [c.strip() for c in (cfg.input_language or "").split(",") if c.strip()]
+        setup["inputAudioTranscription"] = {"languageCodes": codes} if codes else {}
 
     # Realtime input & barge-in configuration.
     rt_cfg: dict[str, Any] = {"activityHandling": cfg.activity_handling}

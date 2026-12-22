@@ -6,6 +6,8 @@
 //! client without UI, Esc twice stops everything.
 
 use std::collections::VecDeque;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -77,7 +79,22 @@ pub struct Client<T: Transport> {
     pub said: Vec<String>,
     pub labels: Vec<String>,
     pub results: Vec<CommandResult>,
+    /// Live mode: microphone chunks (PCM16 24 kHz mono) waiting to be sent.
+    mic: Option<Receiver<Vec<u8>>>,
+    mic_seq: u32,
+    voice: Vec<Vec<u8>>,
+    /// A confirmation dialog that is still open (ConfirmPolicy::Dialog).
+    pending: Option<Pending>,
 }
+
+struct Pending {
+    confirm_id: String,
+    dialog: Child,
+    /// The answer and when to send it: focus needs a moment to come back.
+    answer: Option<(bool, Instant)>,
+}
+
+const FOCUS_RETURN: Duration = Duration::from_millis(500);
 
 impl<T: Transport> Client<T> {
     pub fn new(cfg: ClientConfig, t: T, b: Backends) -> Self {
@@ -103,6 +120,10 @@ impl<T: Transport> Client<T> {
             said: Vec::new(),
             labels: Vec::new(),
             results: Vec::new(),
+            mic: None,
+            mic_seq: 0,
+            voice: Vec::new(),
+            pending: None,
         }
     }
 
@@ -134,9 +155,12 @@ impl<T: Transport> Client<T> {
             CaptureScope::Private { name, .. } => Some(name.clone()),
             CaptureScope::FullScreen { .. } => None,
         };
-        let mut capabilities = vec![CAPABILITIES[0].to_string()];
+        // Both need a bound target. A full-screen session reads no app's tree,
+        // and offering `ax.query` there made the brain's element search poll an
+        // empty answer for 1.5 s before every click.
+        let mut capabilities = Vec::new();
         if target_app.is_some() {
-            capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+            capabilities.extend(CAPABILITIES.map(str::to_string));
         }
         let create = SessionCreate {
             client: self.cfg.client_name.clone(),
@@ -261,10 +285,155 @@ impl<T: Transport> Client<T> {
         )
     }
 
+    pub fn set_mic(&mut self, mic: Receiver<Vec<u8>>) {
+        self.mic = Some(mic);
+    }
+
+    /// Send every microphone chunk captured since the last call.
+    pub fn flush_mic(&mut self) -> Result<(), String> {
+        while let Some(chunk) = self.mic.as_ref().and_then(|m| m.try_recv().ok()) {
+            if self.stopped {
+                break;
+            }
+            self.mic_seq += 1;
+            let frame = media::encode(MediaKind::AudioIn, self.now(), self.mic_seq, &chunk);
+            self.t.send_binary(frame)?;
+        }
+        Ok(())
+    }
+
+    /// The agent's voice received since the last call (PCM16 24 kHz mono).
+    pub fn take_voice(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.voice)
+    }
+
+    pub fn start_live(&mut self, provider: Option<&str>, speak: bool) -> Result<(), String> {
+        self.send(ev::LIVE_START, &json!({ "provider": provider, "speak": speak }))
+    }
+
+    pub fn stop_live(&mut self) -> Result<(), String> {
+        self.send(ev::LIVE_STOP, &json!({}))
+    }
+
+    /// Whether a confirmation dialog is waiting for the user.
+    pub fn confirming(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    fn open_dialog(&mut self, confirm_id: String, summary: &str) -> Result<(), String> {
+        // One at a time: a newer request replaces (and denies) the older one.
+        self.close_dialog()?;
+        let clean: String = summary.chars().filter(|c| !c.is_control()).take(300).collect();
+        let program = std::env::var("FREEFALL_CONFIRM_DIALOG").unwrap_or_else(|_| "zenity".into());
+        let spawned = Command::new(program)
+            .args([
+                "--question",
+                "--no-markup",
+                "--default-cancel",
+                "--title=Freefall xin xác nhận",
+                "--ok-label=Cho phép",
+                "--cancel-label=Từ chối",
+                "--timeout=55",
+                "--width=420",
+            ])
+            .arg(format!("--text={clean}"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        match spawned {
+            Ok(dialog) => {
+                self.pending = Some(Pending {
+                    confirm_id,
+                    dialog,
+                    answer: None,
+                });
+                Ok(())
+            }
+            Err(e) => {
+                self.log.push(format!("no confirmation dialog: {e}"));
+                self.send(
+                    ev::CONFIRM_REPLY,
+                    &ConfirmReply {
+                        confirm_id,
+                        approved: false,
+                    },
+                )
+            }
+        }
+    }
+
+    /// Deny and close a dialog that is still open.
+    pub fn close_dialog(&mut self) -> Result<(), String> {
+        let Some(mut p) = self.pending.take() else {
+            return Ok(());
+        };
+        let _ = p.dialog.kill();
+        let _ = p.dialog.wait();
+        self.send(
+            ev::CONFIRM_REPLY,
+            &ConfirmReply {
+                confirm_id: p.confirm_id,
+                approved: false,
+            },
+        )
+    }
+
+    /// Send the dialog's answer once the user has given it.
+    fn poll_dialog(&mut self) -> Result<(), String> {
+        if self.stopped {
+            return self.close_dialog();
+        }
+        let Some(p) = self.pending.as_mut() else {
+            return Ok(());
+        };
+        match p.answer {
+            None => match p.dialog.try_wait() {
+                Ok(Some(status)) => p.answer = Some((status.success(), Instant::now() + FOCUS_RETURN)),
+                Ok(None) => {}
+                Err(_) => p.answer = Some((false, Instant::now())),
+            },
+            Some((approved, at)) if Instant::now() >= at => {
+                let confirm_id = p.confirm_id.clone();
+                self.pending = None;
+                self.log.push(format!("confirm {approved} (dialog)"));
+                self.send(ev::CONFIRM_REPLY, &ConfirmReply { confirm_id, approved })?;
+            }
+            Some(_) => {}
+        }
+        Ok(())
+    }
+
+    /// Sleep for a `wait` command while Esc twice and the microphone still work.
+    fn idle_wait(&mut self, ms: u64) -> Result<(), String> {
+        let end = Instant::now() + Duration::from_millis(ms.min(lines::MAX_WAIT_MS));
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            if !matches!(self.poll_user()?, Decision::Ignore) || self.stopped {
+                return Err("bad_command: interrupted by the user".into());
+            }
+            self.flush_mic()?;
+            std::thread::sleep(left.min(Duration::from_millis(20)));
+        }
+        Ok(())
+    }
+
     /// Receive and handle at most one message.
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
+        self.flush_mic()?;
+        self.poll_dialog()?;
+        let timeout = if self.pending.is_some() {
+            timeout.min(Duration::from_millis(100))
+        } else {
+            timeout
+        };
         let text = match self.t.recv(timeout)? {
-            None | Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
+            None => return Ok(None),
+            Some(Incoming::Binary(frame)) => {
+                if let Ok((MediaKind::VoiceOut, _, _, audio)) = media::decode(&frame) {
+                    self.voice.push(audio.to_vec());
+                }
+                return Ok(None);
+            }
             Some(Incoming::Closed) => return Err("brain closed the session".into()),
             Some(Incoming::Text(t)) => t,
         };
@@ -303,11 +472,15 @@ impl<T: Transport> Client<T> {
                 self.results.extend(results.iter().cloned());
                 self.send(ev::COMMAND_RESULTS, &CommandResults { results })?;
             }
+            BrainEvent::ConfirmRequest(r) if self.cfg.confirm == ConfirmPolicy::Dialog && !self.stopped => {
+                self.log.push(format!("confirm asked: {}", r.summary));
+                self.open_dialog(r.confirm_id.clone(), &r.summary)?;
+            }
             BrainEvent::ConfirmRequest(r) => {
                 let approved = !self.stopped
                     && match self.cfg.confirm {
                         ConfirmPolicy::Approve => true,
-                        ConfirmPolicy::Deny => false,
+                        ConfirmPolicy::Deny | ConfirmPolicy::Dialog => false,
                         ConfirmPolicy::Ask => self.ask_confirm(&r.summary),
                     };
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
@@ -342,7 +515,11 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(_)
+            | BrainEvent::LiveState(_)
+            | BrainEvent::LiveTranscript(_)
+            | BrainEvent::LiveActivity { .. }
+            | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -373,6 +550,12 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        if let Line::Wait { ms } = line {
+            if self.cfg.mode != Mode::DryRun {
+                self.idle_wait(ms)?;
+            }
+            return Ok(json!({ "via": "noop" }));
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
@@ -627,6 +810,7 @@ impl<T: Transport> Client<T> {
 /// Exit, an error or a panic: never leave a key or button down.
 impl<T: Transport> Drop for Client<T> {
     fn drop(&mut self) {
+        let _ = self.close_dialog();
         let _ = self.release_input();
     }
 }

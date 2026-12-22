@@ -29,6 +29,7 @@
 
 pub mod atspi;
 pub mod ax;
+pub mod clipboard;
 pub mod display;
 pub mod input;
 pub mod keysyms;
@@ -65,6 +66,11 @@ pub fn disclosure(a: &Args) -> String {
         Some(name) => format!("only the windows of {name} (Private mode)"),
         None => "your full screen (display 1)".into(),
     };
+    if a.live {
+        return "Freefall gửi giọng nói và toàn bộ màn hình của bạn lên model cho tới khi phiên kết thúc. \
+                Dừng bằng phím tắt dừng (mặc định Super+Esc) hoặc Ctrl+C."
+            .to_string();
+    }
     format!(
         "Freefall is sharing {what} with the brain at {} until this run ends. \
          Press Esc twice to stop everything (on Wayland: the stop shortcut you confirm).",

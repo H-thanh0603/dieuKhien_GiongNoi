@@ -9,6 +9,7 @@
 pub mod backend;
 pub mod fakes;
 pub mod lines;
+pub mod live;
 pub mod media;
 pub mod plan;
 pub mod privacy;

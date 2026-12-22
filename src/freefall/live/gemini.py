@@ -10,6 +10,7 @@ resumption (past the 10-minute socket cap and the 120 s idle close).
 from __future__ import annotations
 
 import base64
+import os
 from typing import Any, AsyncIterator, Sequence
 
 from ..providers.gemini_live import (
@@ -63,6 +64,7 @@ class GeminiLiveBackend:
         proactive_video: bool = False,
         thinking_level: str | None = None,
         media_resolution: str | None = "MEDIA_RESOLUTION_LOW",
+        context_tokens: int | None = None,
     ):
         if not api_key:
             raise ProviderError("no Gemini API key (set GEMINI_API_KEY)")
@@ -72,11 +74,17 @@ class GeminiLiveBackend:
         self.base_url = base_url
         self.config = LiveSessionConfig(
             input_audio_transcription=True,
+            input_language=os.environ.get("FREEFALL_LIVE_LANGUAGE_CODE") or None,
+            voice_name=os.environ.get("FREEFALL_LIVE_VOICE") or None,
             silence_duration_ms=silence_ms,
             proactive_video=proactive_video,
             thinking_level=thinking_level,
             media_resolution=media_resolution,
             max_reconnects=1_000_000,
+            # Past turns may be billed again on each turn: a small sliding
+            # window caps what a long session costs.
+            compression_trigger_tokens=context_tokens,
+            compression_target_tokens=context_tokens // 2 if context_tokens else None,
         )
         self.session: GeminiLiveSession | None = None
         self.frames_sent = 0
@@ -106,6 +114,9 @@ class GeminiLiveBackend:
     async def send_audio(self, pcm: bytes, rate: int) -> None:
         chunk = resample_pcm16(pcm, rate, self.audio_rate)
         await self.session.send_audio(chunk, sample_rate=self.audio_rate)
+
+    async def end_audio(self) -> None:
+        await self.session.send_audio_end()
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
         ok = await self.session.send_frame(frame, wait=False)
@@ -178,9 +189,12 @@ class GeminiLiveBackend:
 
 
 def create(model: str, config, **kw) -> GeminiLiveBackend:
+    if resolution := os.environ.get("FREEFALL_LIVE_MEDIA_RESOLUTION"):
+        kw.setdefault("media_resolution", resolution)
     return GeminiLiveBackend(
         model or "gemini-4-live",
         api_key=config.api_key("gemini"),
+        context_tokens=int(os.environ.get("FREEFALL_LIVE_CONTEXT_TOKENS") or 0) or None,
         base_url=config.base_url("gemini") or DEFAULT_BASE_URL,
         **kw,
     )

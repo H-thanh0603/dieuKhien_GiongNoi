@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import sys
 import time
@@ -27,19 +28,48 @@ from PIL import Image, ImageChops
 
 from .. import draw
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
+from ..config import split_spec
 from ..decide.base import Question
-from ..types import Frame, ToolSpec
-from .base import LiveBackend, LiveEvent, Usage
+from ..platforms import resolve_platform
+from ..types import Frame, Message, ToolSpec
+from . import desktop
+from .gate import SpeechGate
+from .limit import Spend
+from .base import PRICES, LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
-LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
 
-Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. Keep spoken replies to a few words and never read out coordinates.
+def _delegates() -> bool:
+    """FREEFALL_LIVE_DELEGATE=0 keeps every job with the live model."""
+    return os.environ.get("FREEFALL_LIVE_DELEGATE") != "0"
+
+
+def _user_notes() -> str:
+    """The launcher's notes file, without comment lines."""
+    path = os.environ.get("FREEFALL_LIVE_NOTES")
+    if not path:
+        return ""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read(8000)
+    except OSError:
+        return ""
+    return "\n".join(line for line in text.splitlines() if line.strip() and not line.startswith("#"))[:2000]
+
+
+def live_prompt(platform: str | None = None, speak: bool = False) -> str:
+    """The live model's instructions for the client's OS."""
+    platform = resolve_platform(platform)
+    machine = {"windows": "Windows PC", "linux": "Linux PC"}.get(platform, "Mac")
+    mod = "cmd" if platform == "macos" else "ctrl"
+    prompt = f"""You are Freefall, a voice and screen assistant on the user's {machine}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
+
+A request may arrive in pieces, split by a pause: join a fragment with what was just said before acting. Act with tools as soon as the request is clear, even mid-sentence; harmless steps need no permission. If you did not clearly catch the words, or they are not a request, call no tool; use say to ask again. Keep spoken replies to a few words and never read out coordinates.
 
 Tools:
 - act(lines): run Freefall command lines in order, one per item:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
-    type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
+    type "text"        press enter         press {mod}+a       wait 300
   @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
@@ -52,6 +82,59 @@ Tools:
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
+    if not _delegates():
+        prompt = "\n".join(line for line in prompt.split("\n") if not line.startswith("- task("))
+        prompt += "\nYou are the only one working: do long jobs yourself, step by step, with act."
+    if platform == "linux":
+        prompt += (
+            "\nThe desktop is GNOME on Linux: the Super key opens the app overview (press cmd), "
+            "where the user can search. Keys and typing go to the focused window, which is often the terminal "
+            "running you: before a shortcut such as ctrl+t or ctrl+l, open or click the window you mean. "
+            "Call act at once when asked for something on the computer. "
+            "Prefer keys to menus. With a YouTube video in front: press k (play or pause), press j or press l "
+            "(10 seconds back or forward), press 0 (restart), press m (mute), press f (full screen), press shift+n "
+            "(next video), press shift+. (0.25 faster, twice for 1.5x from normal), press shift+, (slower). "
+            "In the browser: press ctrl+t, ctrl+w, ctrl+l, ctrl+tab, alt+left (back). If another window has the "
+            "focus, click the page's title first, not the video. "
+            "Never say something is open or done unless a tool result confirms it; if it failed, say so plainly. "
+        )
+        prompt += (
+            "The user hears you, so answer in one short sentence."
+            if speak
+            else "The user cannot hear you (spoken replies are off): use say for anything they need to read."
+        )
+        prompt += " Reply in the user's language."
+    if desktop.enabled(platform):
+        prompt += (
+            "\nTo open or switch to an app or a web page, always call open. Never press cmd to search for an "
+            "app: typing in the overview does not work here. New tab: open the browser, then press ctrl+t. "
+            "For a song or video: open https://www.youtube.com/results?search_query=WORDS (spaces as +), "
+            'wait, then click @"first video in the results".'
+        )
+    if notes := _user_notes():
+        prompt += f"\nThe user's own notes (their names for things and habits); trust them:\n{notes}"
+    if spoken := os.environ.get("FREEFALL_LIVE_LANGUAGE"):
+        prompt += (
+            f"\nThe user speaks {spoken}, often with English words and names mixed in (go home, search, "
+            "YouTube, chess.com): hear those as English. Never hear the audio as a third language. "
+            f"Everything you say or write to them is in {spoken}; keep their English words in English and say "
+            "them the English way. Before opening a web address or acting on a name you are not sure you heard "
+            "right, say what you heard and ask."
+        )
+    return prompt
+
+
+LIVE_PROMPT = live_prompt()
+
+OPEN_TOOL = ToolSpec(
+    "open",
+    "Open an installed app, or a web page in the browser, and bring it to the front.",
+    {
+        "type": "object",
+        "properties": {"name": {"type": "string", "description": "The app's name, or an http(s) address."}},
+        "required": ["name"],
+    },
+)
 
 TOOLS = [
     ToolSpec(
@@ -251,6 +334,11 @@ class LiveAgent:
         # Spoken replies are opt-in: the model's voice goes to the client only
         # when it asked for it (live.start speak: true); transcripts always do.
         self.speak = speak
+        self.sending_audio = False
+        self.spend = Spend.from_env()
+        self.stopping: asyncio.Task | None = None
+        self.gate = SpeechGate() if os.environ.get("FREEFALL_LIVE_GATE") == "1" else None
+        idle_gap_s = float(os.environ.get("FREEFALL_LIVE_IDLE_FRAME_S") or idle_gap_s)
         self.last_voice_t = -1e9
         self.last_tool_t = -1e9
         self.trace: list[dict[str, Any]] = []
@@ -269,7 +357,17 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        if reason := self.spend.over_day():
+            raise ValueError(reason)
+        platform = getattr(self.s, "platform", None)
+        tools = TOOLS
+        if desktop.enabled(resolve_platform(platform)):
+            names = ", ".join(await asyncio.to_thread(desktop.app_names))
+            described = f"{OPEN_TOOL.description} Prefer an installed app over its website. Installed: {names}."
+            tools = [*TOOLS, ToolSpec(OPEN_TOOL.name, described, OPEN_TOOL.parameters)]
+        if not _delegates():
+            tools = [t for t in tools if t.name != "task"]
+        await self.backend.connect(live_prompt(platform, self.speak), tools)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -278,6 +376,8 @@ class LiveAgent:
         ]
 
     async def close(self) -> None:
+        if not self.closed:
+            self._report_usage()
         self.closed = True
         self.cancel_tools()
         # A provider disconnect initiates shutdown from the event loop task itself.
@@ -298,16 +398,33 @@ class LiveAgent:
         except asyncio.QueueFull:
             pass
 
+    async def typed(self, text: str) -> None:
+        """A request typed by the user, with the screen as it is now."""
+        newest = self.s.ring.newest()
+        if newest is not None:
+            await self.backend.send_frame(newest)
+        self.last_voice_t = self.s.clock.now()
+        await self.backend.send_text(text)
+
     # ------------------------------------------------------------------- pumps
     async def _audio(self) -> None:
         while True:
             pcm = await self.audio_q.get()
             if pcm is None:
                 return
-            self.metrics.audio_s += len(pcm) / 2 / 24000
-            if voiced(pcm):
+            chunks = self.gate.feed(pcm) if self.gate else [pcm]
+            # The gate hears quieter speech than `voiced`: a fresh screen must
+            # go out as soon as the user starts talking.
+            if voiced(pcm) or (self.gate and self.gate.quiet_for == 0):
                 self.last_voice_t = self.s.clock.now()
-            await self.backend.send_audio(pcm, 24000)
+            for chunk in chunks:
+                self.metrics.audio_s += len(chunk) / 2 / 24000
+                await self.backend.send_audio(chunk, 24000)
+            # Tell the model the stream paused, or it keeps waiting on the last words.
+            end = getattr(self.backend, "end_audio", None)
+            if self.gate and end and self.sending_audio and not chunks:
+                await end()
+            self.sending_audio = bool(chunks)
 
     def frame_gap(self) -> float:
         """Seconds between frames right now (see __init__)."""
@@ -411,6 +528,8 @@ class LiveAgent:
             if self.speak:
                 await s.emit_media(3, ev.audio)
         elif ev.kind == "activity":
+            if os.environ.get("FREEFALL_LIVE_USAGE") == "1" and not ev.active:
+                print(f"   [live] {time.strftime('%H:%M:%S')} hết câu nói", file=sys.stderr, flush=True)
             self.metrics.speech_events.append((s.clock.now(), ev.active))
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
@@ -420,14 +539,51 @@ class LiveAgent:
             self.metrics.interrupts += 1
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
+            self._report_usage()
             if self.agent_text.strip():
                 self.trace.append({"t": round(s.clock.now(), 3), "agent": self.agent_text[-200:]})
                 await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=True)
             self.agent_text = ""
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
+            self._charge()
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
+
+    def _cost(self) -> tuple[float, float]:
+        """Estimated dollars so far: (the live model, the helper that locates
+        elements and looks for windows)."""
+        live = self.metrics.usage.cost(self.backend.model)
+        g = self.resolver.grounder
+        price = PRICES.get(split_spec(g.spec)[1]) if g is not None else None
+        if not price:
+            return live, 0.0
+        return live, (g.input_tokens * price["in_image"] + g.output_tokens * price["out_text"]) / 1e6
+
+    def _charge(self) -> None:
+        reason = self.spend.add(sum(self._cost()))
+        if reason and self.stopping is None:
+            self.stopping = asyncio.create_task(self._stop_for(reason))
+
+    async def _stop_for(self, reason: str) -> None:
+        await self.s.live_stop(notify=False)
+        await self.s.emit("live.state", on=False, provider=self.backend.name, error=reason)
+
+    def _report_usage(self) -> None:
+        """Tokens and estimated cost so far, on the brain's stderr when
+        FREEFALL_LIVE_USAGE=1."""
+        if os.environ.get("FREEFALL_LIVE_USAGE") != "1":
+            return
+        u = self.metrics.usage
+        if not u.total():
+            return
+        print(
+            f"   [live] token vào: tiếng {u.in_audio}, ảnh {u.in_image}, chữ {u.in_text} · "
+            f"ra: tiếng {u.out_audio}, chữ {u.out_text} · ~${sum(self._cost()):.4f} "
+            f"(trong đó model phụ ${self._cost()[1]:.4f}) · hôm nay ~${self.spend.today():.2f}",
+            file=sys.stderr,
+            flush=True,
+        )
 
     # ------------------------------------------------------------------- tools
     async def _tool(self, ev: LiveEvent) -> None:
@@ -440,6 +596,7 @@ class LiveAgent:
             "say": self.tool_say,
             "task": self.tool_task,
             "draw": self.tool_draw,
+            "open": self.tool_open,
         }.get(ev.name)
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
@@ -462,6 +619,8 @@ class LiveAgent:
         self.trace.append(
             {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
         )
+        if os.environ.get("FREEFALL_LIVE_USAGE") == "1":
+            print(f"   [live] {time.strftime('%H:%M:%S')} {ev.name}: {done - t0:.1f}s", file=sys.stderr, flush=True)
         await self._reply(ev, result)
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
@@ -506,6 +665,8 @@ class LiveAgent:
                     f = await self.resolver.find(desc)
                     if f is None:
                         return None, f"could not find {desc!r} on screen"
+                    if os.environ.get("FREEFALL_LIVE_USAGE") == "1":
+                        print(f"   [live] định vị {desc!r}: {f.ms / 1000:.1f}s", file=sys.stderr, flush=True)
                     self._ref(f)
                 else:
                     f = self.refs.get(m.group(3))
@@ -596,6 +757,108 @@ class LiveAgent:
         if p is None:
             return {"ok": False, "error": "no answer"}
         return {"ok": True, "answer": "yes" if p >= 0.5 else "no", "probability": round(p, 2)}
+
+    async def tool_open(self, name: str = "") -> dict:
+        s = self.s
+        if not desktop.enabled(resolve_platform(getattr(s, "platform", None))):
+            return {"ok": False, "error": "open is not available here"}
+        steps = await asyncio.to_thread(desktop.plan, name)
+        if "error" in steps:
+            await s.emit("say", text=f"Không mở được: {steps['error']}"[:300])
+            return {"ok": False, "error": steps["error"]}
+        what = steps["what"]
+        if s.mode != "drive":
+            await s.emit("say", text=f"(chạy thử) KHÔNG mở {what}: chế độ {s.mode}"[:300])
+            return {"ok": False, "error": f"{s.mode} mode: nothing was opened. Tell the user; do not retry."}
+        await asyncio.to_thread(desktop.close_overview)
+        page = what.startswith("http")
+        front = None if page else await self._in_front(what, wait_s=0)
+        if front:
+            await s.emit("say", text=f"{what} đang ở trước mặt rồi"[:300])
+            return {"ok": True, "opened": what, "note": "it was already in front"}
+        for how in self._ways_to_open(steps):
+            done = await how[1]()
+            self._log(f"mở {what} bằng {how[0]}: {done.get('error') or 'đã gửi'}")
+            if not done.get("ok", True):
+                continue
+            front = await self._in_front(what, wait_s=1.0)
+            if front is False:  # a slow app gets one more look
+                front = await self._in_front(what, wait_s=1.5)
+            if front is not False:
+                break
+        if front:
+            await s.emit("say", text=f"Đã mở {what}"[:300])
+            return {"ok": True, "opened": what, "note": "seen on screen; do not open it again"}
+        if front is None:
+            await s.emit("say", text=f"Đã gửi lệnh mở {what}, chưa kiểm tra được"[:300])
+            return {"ok": False, "error": "sent but unverified: do not claim it opened, and do not call open again."}
+        await s.emit("say", text=f"Chưa mở được {what}: không thấy cửa sổ trên màn hình"[:300])
+        return {"ok": False, "error": f"{what} did NOT open. Tell the user so; do not call open again."}
+
+    def _ways_to_open(self, steps: dict) -> list:
+        """(name, attempt) in the order to try them, until the screen shows the
+        window: the dock's shortcut, a click on its dock icon, its launcher."""
+
+        async def launch(argv):
+            desktop.start(argv)
+            return {"ok": True}
+
+        if not steps["key"]:  # not pinned to the dock
+            return [("trình khởi chạy", lambda: launch(steps["start"]))]
+        page = steps["start"]  # a web address: hand it over, then raise the browser
+
+        async def key():
+            if page:
+                await launch(page)
+                await asyncio.sleep(1.0)
+            return await self.tool_act([f"press {steps['key']}"])
+
+        async def click():
+            icon = f"the {steps['app']} icon in the dock at the bottom of the screen"
+            return await self.tool_act([f'click @"{icon}"'])
+
+        ways = [("phím tắt dock", key), ("bấm biểu tượng trên dock", click)]
+        if not page:
+            ways.append(("trình khởi chạy", lambda: launch(steps["launch"])))
+        return ways
+
+    async def _in_front(self, what: str, wait_s: float = 2.5) -> bool | None:
+        """Ask a vision model whether `what` is now the window in front; None
+        when nobody can say. A key press or a launch proves nothing by itself."""
+        grounder = self.resolver.grounder
+        if grounder is None:
+            return None
+        sent = self.s.clock.now()
+        await asyncio.sleep(wait_s)
+        frame = self.s.ring.newest()
+        if frame is None or (wait_s and frame.t <= sent):
+            return None
+        msgs = [
+            Message("system", "You check screenshots. Answer with one word: yes or no."),
+            Message(
+                "user",
+                f"Is a window of {what!r} (or, for a web address, a browser showing that site) open and in front, "
+                "as the topmost active window? A dock icon, a thumbnail or a mention in text does not count.",
+            ),
+        ]
+        answer = ""
+        try:
+            async with asyncio.timeout(15):
+                async for chunk in grounder.provider.stream(msgs, images=[frame], max_tokens=200):
+                    answer += chunk
+        except Exception as exc:
+            self._log(f"kiểm tra {what}: {type(exc).__name__}")
+            return None
+        used = getattr(grounder.provider, "timing", None)
+        grounder.input_tokens += getattr(used, "input_tokens", 0) or 0
+        grounder.output_tokens += getattr(used, "output_tokens", 0) or 0
+        self._log(f"kiểm tra {what} trên màn hình: {answer.strip()[:40]!r}")
+        found = re.search(r"\b(yes|no)\b", answer.lower())
+        return None if found is None else found[1] == "yes"
+
+    def _log(self, text: str) -> None:
+        if os.environ.get("FREEFALL_LIVE_USAGE") == "1":
+            print(f"   [live] {text}", file=sys.stderr, flush=True)
 
     async def tool_say(self, text: str = "") -> dict:
         await self.s.emit("say", text=text[:300])

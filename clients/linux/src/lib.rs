@@ -66,6 +66,10 @@ pub fn disclosure(a: &Args) -> String {
         Some(name) => format!("only the windows of {name} (Private mode)"),
         None => "your full screen (display 1)".into(),
     };
+    if a.ptt {
+        return "Freefall chỉ gửi lên model những gì bạn nói lúc bấm phím, và ảnh màn hình khi lệnh cần xem."
+            .to_string();
+    }
     if a.live {
         return "Freefall gửi giọng nói và toàn bộ màn hình của bạn lên model cho tới khi phiên kết thúc. \
                 Dừng bằng phím tắt dừng (mặc định Super+Esc) hoặc Ctrl+C."

@@ -344,9 +344,9 @@ class PttBackend:
             route = "command"
         self._log(seconds, choice, confidence, took, route)
         if route == "none":
-            self._show(f"(không phải lệnh, bỏ qua · {took:.1f}s)")
+            self._show("(không phải lệnh, bỏ qua)")
         elif route == "command":
-            self._show(f"⚡ {command.say} ({confidence:.0%} · {took:.1f}s)")
+            self._show(f"⚡ {command.say}")
             if command.page:
                 if not await self._click_on_page(kind, block):
                     self._show("… đang xem màn hình")
@@ -391,7 +391,7 @@ class PttBackend:
         label = names[choice].partition(": ")[2]
         result = await self._call("page", {"op": "click", "n": int(choice[1:])})
         if result.get("ok"):
-            self._show(f"đã bấm “{label}” ({confidence:.0%})")
+            self._show(f"đã bấm “{label}”")
         else:
             self._show(f"✗ chưa bấm “{label}”: {str(result.get('error') or '')[:100]}")
         return True

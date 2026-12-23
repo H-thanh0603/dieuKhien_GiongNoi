@@ -1,0 +1,326 @@
+#!/usr/bin/python3
+"""Cửa sổ cho freefall-ptt: bật, tắt, bấm để nói, gõ lệnh, xem trả lời.
+
+It runs freefall-ptt (beside this file) with FREEFALL_UI=1, reads its lines and
+writes what is typed, or "/talk", to its input. Closing that input ends the
+session, so nothing keeps listening when the window is gone.
+Needs the system's Python with GTK 4 and libadwaita (python3-gi, gir1.2-adw-1).
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+APP_ID = "org.freefall.App"
+EXAMPLES = ("mở YouTube", "tạm dừng", "cuộn xuống", "mở tab mới")
+SPEAKERS = (("🗣  bạn: ", "you"), ("⌨  bạn: ", "you"), ("🤖 freefall: ", "machine"), ("💬 ", "machine"))
+
+
+def read_line(line: str) -> tuple[str, str] | None:
+    """(what it is, its text) for one line of output; None for nothing to show."""
+    text = line.strip().removeprefix("[live] ")
+    if not text:
+        return None
+    for prefix, kind in SPEAKERS:
+        if text.startswith(prefix):
+            return kind, text[len(prefix) :]
+    if text.startswith("● sẵn sàng"):
+        return "ready", ""
+    if text.startswith("🎤"):
+        return "listening", ""
+    if text.startswith("⏳"):
+        return "thinking", ""
+    if text[0] in "✓○":
+        return "done", text
+    if text[0] == "✗" or text.startswith(("lỗi", "error")):
+        return "error", text
+    if text.startswith("dừng: "):
+        return "stopped", text.removeprefix("dừng: ")
+    if text.startswith("Chi phí"):
+        return "cost", text
+    if text.startswith(("Freefall ", "Model:")):  # said by the window itself
+        return None
+    return "info", text
+
+
+def beneath(windows: list[dict], own_pid: int) -> int | None:
+    """The window the user was in before this one: the topmost that is not ours.
+    `windows` run bottom to top."""
+    others = [w for w in windows if w.get("pid") != own_pid and not w.get("minimized")]
+    return others[-1]["id"] if others else None
+
+
+def _desktop():
+    """freefall.live.desktop without the package around it: standard library only."""
+    path = HERE.parent.parent / "src/freefall/live/desktop.py"
+    spec = importlib.util.spec_from_file_location("freefall_desktop", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def command(extra: list[str], dry: bool) -> list[str]:
+    argv = [str(HERE / "freefall-ptt"), *(["--mode", "dry-run"] if dry else []), *extra]
+    # Outside this app's own systemd scope the desktop portal knows the client
+    # by the same name as from a terminal, so the permissions given there hold.
+    if scope := shutil.which("systemd-run"):
+        argv = [scope, "--user", "--scope", "--quiet", "--collect", "--", *argv]
+    return argv
+
+
+def build(extra: list[str]):
+    """The application class; GTK is imported here so the rest can be tested without it."""
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Adw", "1")
+    from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+
+    desktop = _desktop()
+    css = """
+    .bubble { padding: 8px 12px; border-radius: 14px; }
+    .you { background: @accent_bg_color; color: @accent_fg_color; }
+    .machine { background: alpha(currentColor, 0.09); }
+    .talk { font-size: 1.25em; padding: 14px; }
+    """
+
+    class Window(Adw.ApplicationWindow):
+        def __init__(self, app):
+            super().__init__(application=app, title="Freefall", default_width=440, default_height=660)
+            self.child: subprocess.Popen | None = None
+            self.ready = self.listening = self.closing = False
+
+            bar = Adw.HeaderBar()
+            self.power = Gtk.Button()
+            self.power.connect("clicked", lambda *_: self.stop() if self.child else self.start())
+            bar.pack_start(self.power)
+            self.dry = Gtk.CheckButton(label="Chạy thử", tooltip_text="Chỉ cho biết sẽ làm gì, không bấm thật")
+            bar.pack_end(self.dry)
+
+            self.status = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER)
+            self.status.add_css_class("title-3")
+            self.hint = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER)
+            self.hint.add_css_class("dim-label")
+            self.talk = Gtk.Button()
+            self.talk.add_css_class("pill")
+            self.talk.add_css_class("talk")
+            self.talk.connect("clicked", lambda *_: self.send("/talk"))
+
+            self.log = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            self.scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER, child=self.log)
+            # Stay at the newest line.
+            self.scroll.get_vadjustment().connect("changed", lambda a: a.set_value(a.get_upper()))
+
+            self.examples = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=4)
+            for text in EXAMPLES:
+                chip = Gtk.Button(label=text)
+                chip.add_css_class("pill")
+                chip.connect("clicked", lambda _, t=text: self.send(t))
+                self.examples.append(chip)
+
+            self.entry = Gtk.Entry(hexpand=True, placeholder_text="Gõ lệnh, vd: bấm vào Đăng ký")
+            self.entry.connect("activate", lambda *_: self.submit())
+            self.go = Gtk.Button(label="Gửi")
+            self.go.connect("clicked", lambda *_: self.submit())
+            row = Gtk.Box(spacing=6)
+            row.append(self.entry)
+            row.append(self.go)
+
+            self.footer = Gtk.Label(label="Chỉ lời bạn nói lúc bấm nút mới gửi lên Google.", wrap=True)
+            self.footer.add_css_class("caption")
+            self.footer.add_css_class("dim-label")
+
+            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            for side in ("top", "bottom", "start", "end"):
+                getattr(body, f"set_margin_{side}")(12)
+            for part in (self.status, self.hint, self.talk, self.scroll, self.examples, row, self.footer):
+                body.append(part)
+            view = Adw.ToolbarView()
+            view.add_top_bar(bar)
+            view.set_content(body)
+            self.set_content(view)
+            self.connect("close-request", self.on_close)
+            self.show_state("off")
+
+        # -------------------------------------------------------------- state
+        def show_state(self, state: str, note: str = "") -> None:
+            running = self.child is not None
+            title, hint = {
+                "off": ("Đang tắt", "Bấm “Bật” để bắt đầu."),
+                "starting": ("Đang khởi động…", "Nếu GNOME hỏi quyền chia sẻ màn hình và phím tắt, hãy cho phép."),
+                "ready": ("Sẵn sàng", "Giữ Ctrl+Alt+Space rồi nói, hoặc bấm nút bên dưới."),
+                "listening": ("● Đang nghe…", "Nói xong thì ngừng một chút."),
+                "thinking": ("Đang xử lý…", ""),
+            }[state]
+            if state == "ready" and self.dry.get_active():
+                title = "Sẵn sàng (chạy thử)"
+            self.status.set_label(title)
+            self.hint.set_label(note or hint)
+            self.ready = state not in ("off", "starting")
+            self.listening = state == "listening"
+            self.talk.set_label("■  Xong" if self.listening else "🎤  Bấm để nói")
+            for widget in (self.talk, self.entry, self.go, self.examples):
+                widget.set_sensitive(self.ready)
+            self.dry.set_sensitive(not running)
+            self.power.set_label("Tắt" if running else "Bật")
+            for name, on in (("suggested-action", not running), ("destructive-action", running)):
+                (self.power.add_css_class if on else self.power.remove_css_class)(name)
+            (self.talk.remove_css_class if self.listening else self.talk.add_css_class)("suggested-action")
+            (self.talk.add_css_class if self.listening else self.talk.remove_css_class)("destructive-action")
+
+        def add(self, kind: str, text: str) -> None:
+            label = Gtk.Label(label=text, wrap=True, xalign=0, selectable=True, max_width_chars=36)
+            if kind in ("you", "machine"):
+                label.add_css_class("bubble")
+                label.add_css_class(kind)
+                label.set_halign(Gtk.Align.END if kind == "you" else Gtk.Align.START)
+            else:
+                label.add_css_class("caption")
+                label.add_css_class("error" if kind == "error" else "dim-label")
+                label.set_margin_start(12)
+            self.log.append(label)
+            while len(list(self.log)) > 200:
+                self.log.remove(self.log.get_first_child())
+
+        # ------------------------------------------------------------ session
+        def start(self) -> None:
+            env = dict(os.environ, FREEFALL_UI="1")
+            env.pop("FREEFALL_COLOR", None)
+            try:
+                self.child = subprocess.Popen(
+                    command(extra, self.dry.get_active()),
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    encoding="utf-8",
+                    errors="replace",
+                    env=env,
+                    start_new_session=True,
+                )
+            except OSError as exc:
+                self.add("error", f"không chạy được freefall-ptt: {exc}")
+                return
+            self.show_state("starting")
+            threading.Thread(target=self.read, args=(self.child,), daemon=True).start()
+
+        def read(self, child) -> None:
+            for line in child.stdout:
+                GLib.idle_add(self.heard, line)
+            GLib.idle_add(self.ended, child, child.wait())
+
+        def heard(self, line: str) -> bool:
+            found = read_line(line)
+            if found:
+                kind, text = found
+                if kind == "ready":
+                    self.show_state("ready")
+                elif kind in ("listening", "thinking"):
+                    self.show_state(kind)
+                elif kind == "cost":
+                    self.footer.set_label(text)
+                elif kind == "stopped":
+                    self.add("info", f"Đã dừng: {text}")
+                else:
+                    self.add(kind, text)
+                    if self.ready and kind in ("machine", "done", "error") and not text.endswith("đang xem màn hình"):
+                        self.show_state("ready")
+            return False
+
+        def ended(self, child, code: int) -> bool:
+            if child is self.child:
+                self.child = None
+                failed = not self.ready and code not in (0, 130, -signal.SIGINT)
+                self.show_state("off", "Không khởi động được, xem dòng báo lỗi bên dưới." if failed else "")
+                if self.closing:
+                    self.destroy()
+            return False
+
+        def stop(self) -> None:
+            child = self.child
+            if child is None:
+                return
+            try:
+                child.stdin.close()  # the session ends itself
+            except OSError:
+                pass
+
+            def insist(how, again):
+                if child.poll() is None:
+                    try:
+                        os.killpg(child.pid, how)
+                    except ProcessLookupError:
+                        return False
+                    if again:
+                        GLib.timeout_add_seconds(3, insist, again, None)
+                return False
+
+            GLib.timeout_add_seconds(4 if self.ready else 1, insist, signal.SIGINT, signal.SIGKILL)
+
+        def on_close(self, *_) -> bool:
+            if self.child is None:
+                return False
+            self.closing = True
+            self.set_visible(False)
+            self.stop()
+            return True
+
+        # ------------------------------------------------------------ sending
+        def submit(self) -> None:
+            if text := self.entry.get_text().strip():
+                self.entry.set_text("")
+                self.send(text)
+
+        def send(self, line: str) -> None:
+            """A command acts on the window in front: give it back first."""
+            if self.child is None or not self.ready:
+                return
+            found = desktop.windows()
+            other = None if found is None else beneath(found, os.getpid())
+            if other is None or not desktop.activate(other):
+                self.minimize()
+
+            def write() -> bool:
+                if self.child is not None and not self.child.stdin.closed:
+                    try:
+                        self.child.stdin.write(line + "\n")
+                        self.child.stdin.flush()
+                    except OSError:
+                        self.add("error", "phiên đã dừng, lệnh chưa được gửi")
+                return False
+
+            GLib.timeout_add(350, write)
+
+    class App(Adw.Application):
+        def __init__(self):
+            super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
+
+        def do_activate(self):
+            window = self.get_active_window()
+            if window is None:
+                style = Gtk.CssProvider()
+                style.load_from_string(css)
+                Gtk.StyleContext.add_provider_for_display(
+                    Gdk.Display.get_default(), style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+                )
+                window = Window(self)
+                window.start()
+            window.present()
+
+    return App
+
+
+def main() -> int:
+    # Arguments go to freefall-ptt (--mode dry-run, --seconds 600, ...).
+    return build(sys.argv[1:])().run([sys.argv[0]])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

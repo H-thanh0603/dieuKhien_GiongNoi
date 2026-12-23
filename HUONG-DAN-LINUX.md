@@ -49,6 +49,19 @@ mục này sau khi cài.
 
 ## 4. Chạy
 
+Cách dễ nhất: mở ứng dụng **Freefall giọng nói** trong danh sách ứng dụng (hoặc
+gõ `freefall-app`).
+
+- **Bật / Tắt** ở góc trên. Đóng cửa sổ là phiên dừng.
+- **Bấm để nói**, hoặc giữ `Ctrl+Alt+Space` khi đang ở cửa sổ khác.
+- Gõ lệnh, hoặc bấm một câu mẫu. Cửa sổ trả lại ứng dụng bạn đang dùng rồi mới
+  làm, nên khi nó bị che thì câu trả lời hiện ở thông báo.
+- **Chạy thử**: chỉ cho biết sẽ làm gì, không bấm thật (chọn trước khi bật).
+
+Cần thêm: `sudo apt install python3-gi gir1.2-adw-1`.
+
+Hoặc chạy trong terminal:
+
 ```bash
 freefall-ptt --mode dry-run   # thử trước: chỉ nói nó sẽ làm gì, không bấm
 freefall-ptt                  # chạy thật
@@ -128,6 +141,7 @@ freefall-ptt-test
 
 ```bash
 .venv/bin/python -I src/freefall/live/page.py uninstall
-rm ~/.local/bin/freefall-{live,ptt,ptt-test}
+rm ~/.local/bin/freefall-{live,ptt,ptt-test,app}
+rm ~/.local/share/applications/org.freefall.App.desktop
 rm -r ~/.local/lib/freefall-live ~/.local/share/freefall-live
 ```

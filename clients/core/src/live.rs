@@ -5,13 +5,14 @@ use std::collections::VecDeque;
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::feedback::{Duck, Toast};
 use crate::protocol::BrainEvent;
 use crate::runner::Args;
+use crate::screen;
 use crate::session::Client;
 use crate::transport::Transport;
 
@@ -436,10 +437,11 @@ impl Echo {
     }
 }
 
-/// Lines the user types while the session runs (only from a terminal).
-fn keyboard() -> Receiver<String> {
+/// Lines the user types while the session runs: from a terminal, or from a
+/// window that drives this client through its input.
+fn keyboard(window: bool) -> Receiver<String> {
     let (tx, rx) = sync_channel(16);
-    if std::io::stdin().is_terminal() {
+    if window || std::io::stdin().is_terminal() {
         std::thread::spawn(move || {
             for line in std::io::stdin().lock().lines().map_while(Result::ok) {
                 let line = line.trim().to_string();
@@ -509,23 +511,17 @@ pub fn run<T: Transport>(c: &mut Client<T>, a: &Args, output: &mut dyn FnMut(Str
     let talk = a.ptt.then(Talk::default);
     let (_mic, rx) = microphone(a.mic_file.as_deref(), Ear { muted, talk })?;
     c.set_mic(rx);
-    output(if a.ptt {
-        format!(
-            "🎙  Bấm để nói ({provider}): giữ Ctrl+Alt+Space rồi nói, hoặc bấm một lần, nói xong thì ngừng. \
-             Dừng hẳn bằng Super+Esc hoặc Ctrl+C."
-        )
+    let color = std::env::var_os("FREEFALL_COLOR").is_some_and(|v| v == "1");
+    // A window reads the lines as they are and says the rest itself.
+    let window = std::env::var_os("FREEFALL_UI").is_some_and(|v| v == "1");
+    output(if window {
+        "● sẵn sàng".into()
     } else {
-        format!("🎙  Live ({provider}): cứ nói, hoặc gõ yêu cầu rồi Enter. Dừng bằng phím tắt dừng hoặc Ctrl+C.")
+        format!("{}\n  Model: {provider}", screen::header(a.ptt, a.mode, color))
     });
     let mut listening = false;
     let acts = !a.mode.posts_nothing();
-    if !acts {
-        output(format!(
-            "⚠️  Chế độ {}: chỉ in lệnh, KHÔNG click hay gõ. Bỏ --mode để thao tác thật.",
-            a.mode.as_str()
-        ));
-    }
-    let typed = keyboard();
+    let typed = keyboard(window);
     // Push-to-talk is used with another window in front: say it there too.
     let mut toast = a.ptt.then(Toast::new);
     let mut _duck = None; // held for what its drop does
@@ -533,7 +529,7 @@ pub fn run<T: Transport>(c: &mut Client<T>, a: &Args, output: &mut dyn FnMut(Str
         if let Some(toast) = toast.as_mut() {
             toast.line(&line);
         }
-        output(line);
+        output(if window { line } else { screen::style(&line, color) });
     };
     let speaker = a.speak.then(|| Speaker::new(playing));
     if a.speak && !a.barge_in && !a.ptt && a.mic_file.is_none() {
@@ -568,7 +564,12 @@ pub fn run<T: Transport>(c: &mut Client<T>, a: &Args, output: &mut dyn FnMut(Str
                 "🎤 đang nghe…".into()
             } else {
                 let ended = TALK.ended.lock().map(|e| e.clone()).unwrap_or_default();
-                format!("⏳ đang xử lý… ({ended})")
+                // Only a request cut off by the time limit needs its reason said.
+                if ended.contains("quá lâu") {
+                    "⏳ nghe quá lâu nên dừng, đang xử lý…".into()
+                } else {
+                    "⏳ đang xử lý…".into()
+                }
             });
             if !listening {
                 _duck = None; // the volume is back before the tone
@@ -580,15 +581,25 @@ pub fn run<T: Transport>(c: &mut Client<T>, a: &Args, output: &mut dyn FnMut(Str
                 _duck = Duck::start(); // the speakers would talk into the microphone
             }
         }
-        if let Ok(line) = typed.try_recv() {
-            if echo.is_own() {
-                show(format!("(bỏ qua chữ freefall tự gõ vào terminal: {line})"));
-                continue;
+        match typed.try_recv() {
+            // The window's talk button: the same as a tap on the shortcut.
+            Ok(line) if window && a.ptt && line == "/talk" => {
+                TALK.press();
+                TALK.release();
             }
-            active = Instant::now();
-            words.flush(&mut show);
-            show(format!("⌨  bạn: {line}"));
-            c.send_text(&line)?;
+            Ok(line) => {
+                if echo.is_own() {
+                    show(format!("(bỏ qua chữ freefall tự gõ vào terminal: {line})"));
+                    continue;
+                }
+                active = Instant::now();
+                words.flush(&mut show);
+                show(format!("⌨  bạn: {line}"));
+                c.send_text(&line)?;
+            }
+            // Its window is gone: nothing may keep listening.
+            Err(TryRecvError::Disconnected) if window => break "bạn tắt từ cửa sổ",
+            Err(_) => {}
         }
         // A turn the model answers with no action never gets a final mark:
         // show what was heard once it stops growing.
@@ -643,10 +654,12 @@ pub fn run<T: Transport>(c: &mut Client<T>, a: &Args, output: &mut dyn FnMut(Str
                         echo.posted(&cmd.line);
                     }
                     let result = c.results[shown..].iter().find(|r| r.cmd_id == cmd.cmd_id);
+                    let what = screen::action(&cmd.line);
                     match result.and_then(|r| r.error.as_deref()) {
-                        Some(why) => show(format!("✗ {} ({why})", cmd.line)),
-                        None if acts => show(format!("✓ {}", cmd.line)),
-                        None => show(format!("○ {} (không thực hiện)", cmd.line)),
+                        Some("stale_target") => show(format!("✗ {what} (màn hình vừa đổi)")),
+                        Some(why) => show(format!("✗ {what} ({why})")),
+                        None if acts => show(format!("✓ {what}")),
+                        None => show(format!("○ {what} (chạy thử, không làm)")),
                     }
                 }
                 shown = c.results.len();

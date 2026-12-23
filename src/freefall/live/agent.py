@@ -138,6 +138,9 @@ OPEN_TOOL = ToolSpec(
     },
 )
 
+# Keys that undo themselves when pressed twice, and how long one is remembered.
+TOGGLES = {"press k", "press f", "press m", "press space"}
+TOGGLE_S = 8
 TOOLS = [
     ToolSpec(
         "act",
@@ -358,6 +361,8 @@ class LiveAgent:
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
         self.act_lock = asyncio.Lock()
         self.last_act_t: float | None = None
+        self.utterances = 0  # requests begun, spoken or typed
+        self.toggled: tuple[int, tuple[str, ...], float] | None = None
         self.agent_text = ""
         self.user_text = ""
         self.closed = False
@@ -411,6 +416,7 @@ class LiveAgent:
         if newest is not None:
             await self.backend.send_frame(newest)
         self.last_voice_t = self.s.clock.now()
+        self.utterances += 1
         await self.backend.send_text(text)
 
     # ------------------------------------------------------------------- pumps
@@ -541,6 +547,7 @@ class LiveAgent:
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
             if ev.active:
                 self.user_text = ""
+                self.utterances += 1
             await s.emit("live.activity", who="user", active=ev.active)
         elif ev.kind == "interrupted":
             self.metrics.interrupts += 1
@@ -713,7 +720,15 @@ class LiveAgent:
         if not lines:
             return {"ok": False, "error": "no lines"}
         done: list[str] = []
+        toggle = tuple(l.strip() for l in lines)
         async with self.act_lock:
+            # A live model has been seen sending "press f" three times for one
+            # request, which undoes it. Push-to-talk asks once per request.
+            live = not getattr(getattr(self, "backend", None), "hears_utterances", False)
+            asked = getattr(self, "utterances", 0)
+            if live and set(toggle) <= TOGGLES and (last := getattr(self, "toggled", None)):
+                if last[:2] == (asked, toggle) and self.s.clock.now() - last[2] < TOGGLE_S:
+                    return {"ok": True, "done": [], "note": "already pressed; again would undo it. Do not repeat."}
             # Push-to-talk names the window its shortcut belongs to.
             here = desktop.enabled(resolve_platform(getattr(self.s, "platform", None)))
             if window and here and self.s.mode == "drive":
@@ -729,6 +744,8 @@ class LiveAgent:
                 self.last_act_t = self.s.clock.now()
                 if act_failed(status):
                     return {"ok": False, "done": done, "error": status}
+            if set(toggle) <= TOGGLES:
+                self.toggled = (asked, toggle, self.s.clock.now())
         return {"ok": True, "done": done}
 
     async def tool_page(self, op: str = "look", n: int = -1) -> dict:

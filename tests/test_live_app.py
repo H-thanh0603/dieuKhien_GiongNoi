@@ -1,0 +1,55 @@
+"""The window over freefall-ptt: what it makes of a line, and where it hands focus."""
+
+import importlib.util
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+
+PATH = Path(__file__).resolve().parents[1] / "scripts/linux-live/freefall-app"
+
+
+def _app():
+    loader = SourceFileLoader("freefall_app", str(PATH))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def test_lines_become_what_the_window_shows():
+    app = _app()
+    for line, shown in [
+        ("● sẵn sàng\n", ("ready", "")),
+        ("🎤 đang nghe…\n", ("listening", "")),
+        ("⏳ đang xử lý…\n", ("thinking", "")),
+        ("🗣  bạn: mở YouTube\n", ("you", "mở YouTube")),
+        ("⌨  bạn: cuộn xuống\n", ("you", "cuộn xuống")),
+        ("🤖 freefall: ⚡ cuộn xuống\n", ("machine", "⚡ cuộn xuống")),
+        ("✓ bấm phím pagedown\n", ("done", "✓ bấm phím pagedown")),
+        ("✗ bấm phím k (bị chặn)\n", ("error", "✗ bấm phím k (bị chặn)")),
+        ("dừng: bạn bấm dừng\n", ("stopped", "bạn bấm dừng")),
+        (
+            "  Chi phí ước tính: phiên này $0.01 · hôm nay $0.02\n",
+            ("cost", "Chi phí ước tính: phiên này $0.01 · hôm nay $0.02"),
+        ),
+        ("   [live] bỏ qua commands.json: lỗi\n", ("info", "bỏ qua commands.json: lỗi")),
+        ("Freefall chỉ gửi lên model những gì bạn nói\n", None),
+        ("\n", None),
+    ]:
+        assert app.read_line(line) == shown, line
+
+
+def test_focus_goes_back_to_the_window_used_before():
+    app = _app()
+    windows = [
+        {"id": 1, "pid": 10},
+        {"id": 2, "pid": 20},
+        {"id": 3, "pid": 30, "minimized": True},
+        {"id": 4, "pid": 99},
+    ]
+    assert app.beneath(windows, own_pid=99) == 2
+    assert app.beneath([{"id": 4, "pid": 99}], own_pid=99) is None
+
+
+def test_dry_run_is_passed_to_the_session():
+    app = _app()
+    assert "dry-run" in app.command([], True) and "dry-run" not in app.command([], False)
+    assert app.command(["--seconds", "9"], False)[-3:] == [str(PATH.parent / "freefall-ptt"), "--seconds", "9"]

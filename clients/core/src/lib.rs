@@ -17,6 +17,7 @@ pub mod privacy;
 pub mod protocol;
 pub mod runner;
 pub mod safety;
+pub mod screen;
 pub mod session;
 pub mod transport;
 

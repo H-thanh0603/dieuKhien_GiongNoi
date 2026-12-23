@@ -621,9 +621,9 @@ fn live_mode_streams_the_microphone_and_prints_each_turn() {
     }
     assert!(audio >= 5, "{audio} audio chunks");
     assert!(stopped);
-    assert!(lines.contains(&"🗣  bạn: mở cài đặt".to_string()), "{lines:?}");
-    assert!(lines.contains(&"🤖 freefall: xong".to_string()), "{lines:?}");
-    assert!(!lines.iter().any(|l| l.ends_with("bạn: mở")), "{lines:?}");
+    assert!(lines.contains(&"\n  Bạn │ mở cài đặt".to_string()), "{lines:?}");
+    assert!(lines.contains(&"  Máy │ xong".to_string()), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.ends_with("│ mở")), "{lines:?}");
 }
 
 #[test]

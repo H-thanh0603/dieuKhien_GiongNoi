@@ -191,10 +191,51 @@ def test_act_presses_nothing_when_the_window_is_missing(monkeypatch):
     monkeypatch.setenv("FREEFALL_LIVE_OPEN", "1")
     monkeypatch.setattr(desktop, "aim", lambda window: "không thấy")
     agent = SimpleNamespace(
-        s=SimpleNamespace(platform="linux", mode="drive", live_act=live_act), act_lock=asyncio.Lock()
+        s=SimpleNamespace(platform="linux", mode="drive", live_act=live_act), act_lock=asyncio.Lock(), backend=None
     )
     result = asyncio.run(LiveAgent.tool_act(agent, ["press k"], window="youtube"))
     assert result == {"ok": False, "done": [], "error": "không thấy"}
+
+
+def test_a_live_model_cannot_undo_a_toggle_by_repeating_it(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from freefall.live.agent import LiveAgent
+
+    pressed, now = [], [100.0]
+
+    async def live_act(lines):
+        pressed.append(lines[0])
+        return [lines[0] + " (ok)"]
+
+    async def resolve(line):
+        return line, None
+
+    monkeypatch.delenv("FREEFALL_LIVE_OPEN", raising=False)
+    agent = SimpleNamespace(
+        s=SimpleNamespace(platform="linux", mode="drive", live_act=live_act, clock=SimpleNamespace(now=lambda: now[0])),
+        act_lock=asyncio.Lock(),
+        backend=SimpleNamespace(),
+        utterances=1,
+        toggled=None,
+        _resolve_line=resolve,
+    )
+
+    def press(line):
+        return asyncio.run(LiveAgent.tool_act(agent, [line]))
+
+    assert press("press f")["done"] and "note" in press("press f") and pressed == ["press f"]
+    press("press pagedown"), press("press pagedown")
+    assert pressed.count("press pagedown") == 2  # not a toggle
+    agent.utterances = 2
+    press("press f")  # asked again
+    now[0] += 9
+    press("press f")  # long after
+    assert pressed.count("press f") == 3
+    agent.backend = SimpleNamespace(hears_utterances=True)
+    press("press f")
+    assert pressed.count("press f") == 4
 
 
 def test_the_notes_file_reaches_the_prompt_without_its_comments(tmp_path, monkeypatch):

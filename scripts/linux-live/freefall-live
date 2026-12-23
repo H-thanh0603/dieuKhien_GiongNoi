@@ -54,10 +54,19 @@ if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then
   exit 1
 fi
 [ -x "$CLIENT" ] && [ -x "$REPO/.venv/bin/freefall" ] || { echo "Chưa cài xong: chạy $HERE/install.sh" >&2; exit 1; }
+# Màn hình chỉ hiện cảnh báo; số token và thời gian từng bước nằm trong log.
+# FREEFALL_LIVE_VERBOSE=1 để xem hết.
+QUIET=' (token vào:|[0-9:]{8} |định vị |kiểm tra |mở .* bằng )'
+[ "${FREEFALL_LIVE_VERBOSE:-0}" = 1 ] && QUIET='^$'
 "$REPO/.venv/bin/freefall" serve --host 127.0.0.1 --port "$PORT" \
-  > >(tee "$LOG" | grep --line-buffered -E '\[live\]|Live startup failed') 2>&1 &
+  > >(trap '' INT; tee "$LOG" | grep --line-buffered -E '\[live\]|Live startup failed' | grep --line-buffered -vE "$QUIET") 2>&1 &
 BRAIN=$!
-trap 'kill "$BRAIN" 2>/dev/null || true' EXIT INT TERM
+finish() {
+  kill "$BRAIN" 2>/dev/null || true
+  sed -n 's/.*· ~\$\([0-9.]*\) (trong đó.*hôm nay ~\$\([0-9.]*\).*/  Chi phí ước tính: phiên này $\1 · hôm nay $\2/p' "$LOG" | tail -1
+}
+trap finish EXIT
+trap 'kill "$BRAIN" 2>/dev/null || true' INT TERM
 for _ in $(seq 100); do
   (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && break
   kill -0 "$BRAIN" 2>/dev/null || { echo "Não không khởi động được, xem $LOG" >&2; exit 1; }
@@ -69,5 +78,8 @@ ln -sfn "$LOG" "$LOG_DIR/latest-brain.log"
 ln -sfn "$CLIENT_LOG" "$LOG_DIR/latest-client.log"
 find "$LOG_DIR" -maxdepth 1 -type f -name '*.log' | sort -r | tail -n +21 | xargs -r rm -f --
 echo "$(date '+%F %T') freefall-live $*" > "$CLIENT_LOG"
+# Màu cho terminal; file log không giữ mã màu.
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then export FREEFALL_COLOR=1; fi
 "$CLIENT" --brain "ws://127.0.0.1:$PORT/v1/session" \
-  --live --mode drive --drive-consent --dialog-confirm "$@" 2>&1 | tee -i -a "$CLIENT_LOG"
+  --live --mode drive --drive-consent --dialog-confirm "$@" 2>&1 |
+  tee -i >(trap '' INT; sed -u 's/\x1b\[[0-9;]*m//g' >> "$CLIENT_LOG")

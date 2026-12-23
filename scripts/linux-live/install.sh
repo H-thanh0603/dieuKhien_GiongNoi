@@ -40,7 +40,7 @@ cp "$repo/clients/target/release/freefall-linux" "$lib/.freefall-linux.new"
 mv "$lib/.freefall-linux.new" "$lib/freefall-linux"
 
 echo "== Lệnh"
-for name in freefall-live freefall-ptt freefall-ptt-test; do
+for name in freefall-live freefall-ptt freefall-ptt-test freefall-app; do
   dest="$HOME/.local/bin/$name"
   if [ -e "$dest" ] && [ ! -L "$dest" ]; then
     mv "$dest" "$dest.bak"
@@ -48,9 +48,26 @@ for name in freefall-live freefall-ptt freefall-ptt-test; do
   fi
   ln -sfn "$here/$name" "$dest"
 done
+# Cửa sổ "Freefall" trong danh sách ứng dụng; cần GTK 4 và libadwaita của hệ thống.
+if /usr/bin/python3 -c 'import gi; gi.require_version("Adw", "1"); from gi.repository import Adw' 2>/dev/null; then
+  apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+  mkdir -p "$apps"
+  cat >"$apps/org.freefall.App.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Freefall giọng nói
+Comment=Điều khiển máy bằng giọng nói
+Exec="$here/freefall-app"
+Icon=audio-input-microphone
+Terminal=false
+Categories=Utility;Accessibility;
+DESKTOP
+else
+  echo "Bỏ qua cửa sổ Freefall: cần python3-gi và gir1.2-adw-1."
+fi
 [ -e "$HOME/.config/freefall/live-notes.md" ] || cp "$here/live-notes.example.md" "$HOME/.config/freefall/live-notes.md"
 
 [ "$ear" = 1 ] && "$repo/.venv/bin/python" -m freefall.live.ear
 [ "$chrome" = 1 ] && "$repo/.venv/bin/python" -I "$repo/src/freefall/live/page.py" install
 
-echo "Xong. Chạy: freefall-ptt   (thử không bấm gì: freefall-ptt --mode dry-run)"
+echo "Xong. Mở ứng dụng \"Freefall giọng nói\", hoặc chạy freefall-ptt trong terminal."

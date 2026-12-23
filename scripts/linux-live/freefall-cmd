@@ -1,0 +1,30 @@
+#!/usr/bin/python3
+"""freefall-cmd "mở YouTube": chạy một lệnh trong phiên Freefall đang bật.
+
+For scripts and the Hermes plugin; prints what came of it.
+"""
+
+import importlib.util
+import sys
+from pathlib import Path
+
+
+def main(argv: list[str]) -> int:
+    text = " ".join(argv[1:] if argv[:1] == ["--"] else argv).strip()
+    if not text:
+        print('Dùng: freefall-cmd "mở YouTube"', file=sys.stderr)
+        return 2
+    path = Path(__file__).resolve().parents[2] / "src/freefall/live/remote.py"
+    spec = importlib.util.spec_from_file_location("freefall_remote", path)
+    remote = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(remote)
+    try:
+        print(remote.ask(text))
+    except (OSError, ValueError, KeyError):
+        print("Freefall chưa bật trên máy. Mở ứng dụng “Freefall giọng nói” rồi thử lại.")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

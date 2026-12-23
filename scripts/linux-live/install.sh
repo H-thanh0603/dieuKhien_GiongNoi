@@ -4,15 +4,17 @@
 #   scripts/linux-live/install.sh --ear      thêm model nghe tiếng Việt tại máy (71 MB)
 #   scripts/linux-live/install.sh --chrome   thêm phần nối với tiện ích Chrome
 #   scripts/linux-live/install.sh --web      thêm việc nhiều bước trên web (browser-use, ~260 MB)
+#   scripts/linux-live/install.sh --hermes   thêm plugin /ff cho Hermes Agent (điều khiển từ Telegram)
 set -euo pipefail
 here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 repo="$(cd "$here/../.." && pwd)"
-ear=0 chrome=0 web=0
+ear=0 chrome=0 web=0 hermes=0
 for arg in "$@"; do
   case "$arg" in
     --ear) ear=1 ;;
     --chrome) chrome=1 ;;
     --web) web=1 ;;
+    --hermes) hermes=1 ;;
     *) echo "Không hiểu: $arg" >&2; exit 2 ;;
   esac
 done
@@ -42,7 +44,7 @@ cp "$repo/clients/target/release/freefall-linux" "$lib/.freefall-linux.new"
 mv "$lib/.freefall-linux.new" "$lib/freefall-linux"
 
 echo "== Lệnh"
-for name in freefall-live freefall-ptt freefall-ptt-test freefall-app; do
+for name in freefall-live freefall-ptt freefall-ptt-test freefall-app freefall-cmd; do
   dest="$HOME/.local/bin/$name"
   if [ -e "$dest" ] && [ ! -L "$dest" ]; then
     mv "$dest" "$dest.bak"
@@ -79,6 +81,14 @@ if [ "$web" = 1 ]; then
   # Giữ ở 0.9: từ 1.0 model tự viết Python chạy trên máy (xem src/freefall/live/web_task.py).
   uv pip install --quiet --python "$venv/bin/python" browser-use==0.9.7 pydantic-settings==2.16.4
   command -v google-chrome >/dev/null 2>&1 || echo "Cần Google Chrome (hoặc đặt FREEFALL_WEB_CHROME)."
+fi
+if [ "$hermes" = 1 ]; then
+  echo "== Plugin cho Hermes Agent"
+  plugin="${HERMES_HOME:-$HOME/.hermes}/plugins/freefall"
+  mkdir -p "$plugin"
+  cp "$here/hermes-plugin/plugin.yaml" "$here/hermes-plugin/__init__.py" "$plugin/"
+  hermes plugins enable freefall
+  echo "Khởi động lại gateway để nhận plugin: hermes gateway restart"
 fi
 command -v agent-desktop >/dev/null 2>&1 ||
   echo "Muốn bấm theo tên trong ứng dụng: npm install -g agent-desktop@1.4.1"

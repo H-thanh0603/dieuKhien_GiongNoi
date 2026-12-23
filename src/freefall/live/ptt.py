@@ -31,7 +31,7 @@ from typing import Any, AsyncIterator, Sequence
 import httpx
 
 from ..types import Frame, ToolSpec
-from . import appclick, page, web_task
+from . import appclick, page, phone, remote, web_task
 from . import ear as local_ear
 from .base import PRICES, LiveEvent, Usage
 
@@ -58,6 +58,12 @@ WEB_TASK = ToolSpec(
         "properties": {"task": {"type": "string", "description": "the whole job in one sentence, in Vietnamese"}},
         "required": ["task"],
     },
+)
+SEND_PHONE = ToolSpec(
+    "send_to_phone",
+    "Send a short text message to the user's own Telegram. Only when they ask to send or save something to their "
+    "phone or Telegram.",
+    {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
 )
 WEB_RULE = (
     "\nWhen one address is not the whole job on a website (search and then play or open a result, look something up "
@@ -266,6 +272,8 @@ class PttBackend:
         self.waiting: dict[str, asyncio.Future] = {}
         self.calls = 0
         self.row: dict | None = None  # this request, for the journal
+        self.said: list[str] | None = None  # what is shown, for a remote caller
+        self.listener: Any = None
         self.worker: asyncio.Task | None = None
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
@@ -273,6 +281,20 @@ class PttBackend:
         if self.ear is None and self.load_ear:
             self.ear = await asyncio.to_thread(local_ear.load)
         self.worker = asyncio.create_task(self._work())
+        if os.environ.get("FREEFALL_REMOTE") == "1":
+            try:
+                self.listener = await remote.serve(self.remote)
+            except OSError as exc:
+                print(f"   [live] không nhận lệnh từ ngoài được: {exc}", file=sys.stderr, flush=True)
+
+    async def remote(self, text: str) -> str:
+        """One command from outside (remote.py): run it like a typed one and
+        answer with what was shown for it."""
+        if self.requests.full():
+            return "đang bận, thử lại sau"
+        done = asyncio.get_running_loop().create_future()
+        self.requests.put_nowait(("text", (text, 0), done))
+        return await done
 
     async def send_audio(self, pcm: bytes, rate: int) -> None:
         if len(pcm) >= rate * 2 * MIN_AUDIO_S:
@@ -285,7 +307,7 @@ class PttBackend:
         if self.requests.full():
             self._show("đang bận, bỏ qua yêu cầu này")
             return
-        self.requests.put_nowait((kind, (data, seconds)))
+        self.requests.put_nowait((kind, (data, seconds), None))
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
         self.frame = frame  # kept here: uploaded only if the helper is asked
@@ -304,6 +326,8 @@ class PttBackend:
                 return
 
     async def close(self) -> None:
+        if self.listener is not None:
+            remote.close(self.listener)
         if self.worker is not None:
             self.worker.cancel()
             with suppress(asyncio.CancelledError):
@@ -314,6 +338,8 @@ class PttBackend:
     # ------------------------------------------------------------------ work
     def _show(self, text: str) -> None:
         self.out.put_nowait(LiveEvent("transcript_out", text=text + " "))
+        if self.said is not None:
+            self.said.append(text.strip())
 
     def _spent(self, dollars: float, usage: Usage) -> None:
         self.dollars += dollars
@@ -321,8 +347,11 @@ class PttBackend:
 
     async def _work(self) -> None:
         while True:
-            kind, (data, seconds) = await self.requests.get()
-            self.row = None
+            kind, (data, seconds), done = await self.requests.get()
+            self.row, self.said = None, None
+            if done is not None:
+                self._show(f"📱 từ Telegram: {data}")
+                self.said = []
             try:
                 await self._handle(kind, data, seconds)
             except asyncio.CancelledError:
@@ -331,6 +360,9 @@ class PttBackend:
                 self._show(f"lỗi: {type(exc).__name__}: {exc}"[:200])
                 if self.row is not None:
                     self.row["outcome"] = "error"
+            if done is not None and not done.done():
+                done.set_result(self._answer())
+            self.said = None
             self._write_row()
             self.out.put_nowait(LiveEvent("turn_complete"))
 
@@ -393,6 +425,16 @@ class PttBackend:
             self._show("… đang xem màn hình")
             await self._helper(kind, data, words)
 
+    def _answer(self) -> str:
+        """What to tell a remote caller about the request just handled."""
+        lines = list(self.said or [])
+        outcome = (self.row or {}).get("outcome")
+        if outcome == "ok" and not any("⚠" in line for line in lines):
+            lines.append("✓ xong")
+        elif outcome == "failed" and not any("✗" in line for line in lines):
+            lines.append("✗ chưa làm được")
+        return "\n".join(lines) or "đã nhận"
+
     def _decided(self, kind: str, used: dict) -> None:
         tokens = int(used.get("total_input_tokens") or 0)
         usage = Usage(in_audio=tokens) if kind == "audio" else Usage(in_text=tokens)
@@ -435,7 +477,9 @@ class PttBackend:
             result = await asyncio.wait_for(done, 90)
         finally:
             self.waiting.pop(call_id, None)
-        if name in ("act", "open", "draw", "web_task") or (name == "page" and args.get("op") == "click"):
+        if name in ("act", "open", "draw", "web_task", "send_to_phone") or (
+            name == "page" and args.get("op") == "click"
+        ):
             result = dict(result)
             # Ours to say: a model told "nothing changed" presses the toggle again.
             unchanged = result.pop("unchanged", False)
@@ -460,7 +504,11 @@ class PttBackend:
         system = self.system + (WEB_RULE if web_task.available() else "")
         declarations = [
             {"name": t.name, "description": t.description, **({"parameters": t.parameters} if t.parameters else {})}
-            for t in [*self.tools, *([WEB_TASK] if web_task.available() else [])]
+            for t in [
+                *self.tools,
+                *([WEB_TASK] if web_task.available() else []),
+                *([SEND_PHONE] if phone.available() else []),
+            ]
         ]
         failed = False
         for _ in range(4):  # steps of one request

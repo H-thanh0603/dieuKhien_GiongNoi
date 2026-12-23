@@ -33,7 +33,7 @@ from ..decide.base import Question
 from ..decide.local import risky
 from ..platforms import resolve_platform
 from ..types import Frame, Message, ToolSpec
-from . import appclick, desktop, web_task
+from . import appclick, desktop, phone, web_task
 from . import page as webpage
 from .gate import SpeechGate
 from .limit import Spend
@@ -669,6 +669,7 @@ class LiveAgent:
             "open": self.tool_open,
             "page": self.tool_page,  # push-to-talk only; not offered to any model
             "web_task": self.tool_web_task,  # push-to-talk only
+            "send_to_phone": self.tool_send_to_phone,  # push-to-talk only
         }.get(ev.name)
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
@@ -866,8 +867,11 @@ class LiveAgent:
         return {"ok": True, "started": True, "note": "it runs by itself and reports to the user; do not call again"}
 
     async def _web(self, task: str) -> None:
-        async def tell(text: str) -> None:
+        async def tell(text: str, *, final: bool = False) -> None:
             await self.s.emit("say", text=f"🌐 {text}"[:300])
+            # The end of a job goes to the phone too: the user may have walked away.
+            if final and os.environ.get("FREEFALL_TELEGRAM_NOTIFY") != "0" and phone.available():
+                await asyncio.to_thread(phone.send, f"Freefall · {task[:100]}\n{text}")
 
         await tell(f"bắt đầu: {task}")
         try:
@@ -875,11 +879,12 @@ class LiveAgent:
                 if step := event.get("step"):
                     await tell(step)
                 elif why := event.get("blocked"):
-                    await tell(f"dừng lại, không tự {why}: bạn tự làm bước này")
+                    await tell(f"dừng lại, không tự {why}: bạn tự làm bước này", final=True)
                 elif error := event.get("error"):
-                    await tell(f"✗ {error}")
+                    await tell(f"✗ {error}", final=True)
                 elif "done" in event:
-                    await tell(("✓ " if event.get("ok") else "✗ chưa xong. ") + str(event.get("done") or ""))
+                    result = ("✓ " if event.get("ok") else "✗ chưa xong. ") + str(event.get("done") or "")
+                    await tell(result, final=True)
                     self._charge_web(event)
         except OSError as exc:
             await tell(f"✗ {exc}")
@@ -891,6 +896,15 @@ class LiveAgent:
         spent = used.get("in_tokens", 0) * price["in_image"] + used.get("out_tokens", 0) * price["out_text"]
         self.backend.dollars += spent / 1e6
         self._charge()
+
+    async def tool_send_to_phone(self, text: str = "") -> dict:
+        """To the user's own Telegram (phone.py)."""
+        if self.s.mode != "drive":
+            return {"ok": False, "error": "chế độ thử: không gửi"}
+        if not await asyncio.to_thread(phone.send, text):
+            return {"ok": False, "error": "không gửi được qua Telegram (thử nhắn /sethome cho bot)"}
+        await self.s.emit("say", text=f"📱 đã gửi vào Telegram: {phone.clean(text)}"[:300])
+        return {"ok": True}
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
         """Draw lines only (draw.py), through the same path as act: the brain's

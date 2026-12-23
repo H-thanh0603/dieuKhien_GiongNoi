@@ -1,0 +1,12 @@
+manifest_version: 1
+name: freefall
+version: 1.0.0
+description: >-
+  Control this computer through a running Freefall voice session: /ff <command>
+  runs it without a model; the freefall_command tool lets the agent do the same.
+author: freefall linux-live
+license: MIT
+provides_tools:
+  - freefall_command
+provides_commands:
+  - ff

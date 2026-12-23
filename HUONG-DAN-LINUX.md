@@ -148,6 +148,23 @@ và tên file thì không bấm được kiểu này, model sẽ nhìn màn hìn
 Electron thường không cho đọc nút. Tên các mục trong cửa sổ được gửi lên Google
 để chọn. Tắt bằng `FREEFALL_PTT_APPS=0`.
 
+### Telegram (qua Hermes Agent)
+
+Cần [Hermes Agent](https://github.com/NousResearch/hermes-agent) đã nối Telegram.
+
+- **Gửi ra điện thoại:** nói "gửi vào Telegram ...". Việc trên web xong cũng tự
+  báo về (tắt bằng `FREEFALL_TELEGRAM_NOTIFY=0`; tắt hẳn bằng
+  `FREEFALL_TELEGRAM=0`). Chưa đặt kênh chính thì tin đi vào chat riêng với bot.
+- **Ra lệnh từ điện thoại:** `scripts/linux-live/install.sh --hermes`, rồi nhắn
+  `/ff tạm dừng`, `/ff mở YouTube`. Lệnh `/ff` chạy thẳng, không qua model. Nhắn
+  bằng lời thường thì Hermes có thể tự dùng công cụ `freefall_command`.
+- Freefall phải đang bật trên máy. Lệnh đi qua một socket chỉ tài khoản của bạn
+  mở được (`$XDG_RUNTIME_DIR/freefall-cmd/`), không mở cổng mạng nào. Tắt bằng
+  `FREEFALL_REMOTE=0`.
+- Ai điều khiển được Telegram của bạn thì điều khiển được máy: hãy bật xác minh
+  hai bước cho Telegram.
+- Trong terminal cũng dùng được: `freefall-cmd "cuộn xuống"`.
+
 ## 7. Tự chuyển sang cửa sổ vừa mở
 
 Wayland không cho chương trình chạy nền giành cửa sổ. Để chuyển đúng cửa sổ, cần
@@ -186,7 +203,8 @@ freefall-ptt-test
 
 ```bash
 .venv/bin/python -I src/freefall/live/page.py uninstall
-rm ~/.local/bin/freefall-{live,ptt,ptt-test,app}
+rm ~/.local/bin/freefall-{live,ptt,ptt-test,app,cmd}
+hermes plugins remove freefall   # nếu đã cài --hermes
 rm ~/.local/share/applications/org.freefall.App.desktop
 rm -r ~/.local/lib/freefall-live ~/.local/share/freefall-live
 ```

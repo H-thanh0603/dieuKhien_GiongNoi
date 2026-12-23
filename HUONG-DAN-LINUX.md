@@ -127,7 +127,7 @@ freefall-ptt-test
 ## Gỡ
 
 ```bash
-.venv/bin/python -m freefall.live.page uninstall
+.venv/bin/python -I src/freefall/live/page.py uninstall
 rm ~/.local/bin/freefall-{live,ptt,ptt-test}
 rm -r ~/.local/lib/freefall-live ~/.local/share/freefall-live
 ```

@@ -3,11 +3,11 @@
 Lets `freefall-live --ptt` click a link or button of the page in front by the
 name you say ("bấm vào Đăng ký", "mở video của Trúc Nhân").
 
-1. `python -m freefall.live.page install` registers the local helper with Chrome.
+1. `python -I src/freefall/live/page.py install` registers the local helper with Chrome.
 2. In `chrome://extensions`, turn on Developer mode, choose "Load unpacked" and
    pick this folder.
 
-Remove it from `chrome://extensions`, then `python -m freefall.live.page uninstall`.
+Remove it from `chrome://extensions`, then `python -I src/freefall/live/page.py uninstall`.
 
 ## What it sends where
 

@@ -51,6 +51,6 @@ done
 [ -e "$HOME/.config/freefall/live-notes.md" ] || cp "$here/live-notes.example.md" "$HOME/.config/freefall/live-notes.md"
 
 [ "$ear" = 1 ] && "$repo/.venv/bin/python" -m freefall.live.ear
-[ "$chrome" = 1 ] && "$repo/.venv/bin/python" -m freefall.live.page install
+[ "$chrome" = 1 ] && "$repo/.venv/bin/python" -I "$repo/src/freefall/live/page.py" install
 
 echo "Xong. Chạy: freefall-ptt   (thử không bấm gì: freefall-ptt --mode dry-run)"

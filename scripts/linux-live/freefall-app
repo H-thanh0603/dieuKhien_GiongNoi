@@ -57,6 +57,15 @@ GROUPS = (
         ),
     ),
     (
+        "Nhờ Hermes",
+        (
+            ("Giao việc", "mail-send", "nhờ Hermes "),
+            ("Đồng ý", "emblem-ok", "đồng ý"),
+            ("Hủy", "process-stop", "hủy"),
+            ("Dừng Hermes", "media-playback-stop", "dừng việc của Hermes"),
+        ),
+    ),
+    (
         "Video YouTube",
         (
             ("Dừng / phát", "media-playback-pause", "tạm dừng"),
@@ -232,6 +241,7 @@ def build(extra: list[str]):
             for title, tiles in GROUPS:
                 column.append(label(title, "group", "dim-label", xalign=0))
                 grid = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True, margin_bottom=8)
+                across = 2 if len(tiles) == 4 else 3
                 for at, (name, symbol, phrase) in enumerate(tiles):
                     face = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
                     face.append(icon(symbol, 20))
@@ -240,7 +250,7 @@ def build(extra: list[str]):
                     tile = Gtk.Button(child=face, tooltip_text=tooltip)
                     tile.add_css_class("tile")
                     tile.connect("clicked", lambda _, p=phrase: self.pick(p))
-                    grid.attach(tile, at % 3, at // 3, 1, 1)
+                    grid.attach(tile, at % across, at // across, 1, 1)
                 column.append(grid)
             view = Adw.ToolbarView()
             bar = Adw.HeaderBar(show_end_title_buttons=False)
@@ -490,8 +500,8 @@ def build(extra: list[str]):
                 elif kind == "cost":
                     self.show_spend()
                     self.add("info", text)
-                elif kind == "machine" and text.startswith("🌐"):
-                    said = text.removeprefix("🌐 ")
+                elif kind == "machine" and text.startswith(("🌐", "🪽 ✓", "🪽 ✗")):
+                    said = text[1:].lstrip()
                     self.add({"✓": "done", "✗": "error"}.get(said[:1], "web"), said)
                 elif kind == "stopped":
                     self.add("info", f"Đã dừng: {text}")

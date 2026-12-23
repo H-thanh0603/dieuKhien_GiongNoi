@@ -33,7 +33,7 @@ from ..decide.base import Question
 from ..decide.local import risky
 from ..platforms import resolve_platform
 from ..types import Frame, Message, ToolSpec
-from . import appclick, desktop, phone, web_task
+from . import appclick, desktop, hermes, phone, web_task
 from . import page as webpage
 from .gate import SpeechGate
 from .limit import Spend
@@ -670,6 +670,7 @@ class LiveAgent:
             "page": self.tool_page,  # push-to-talk only; not offered to any model
             "web_task": self.tool_web_task,  # push-to-talk only
             "send_to_phone": self.tool_send_to_phone,  # push-to-talk only
+            "ask_hermes": self.tool_ask_hermes,  # push-to-talk only, after the user confirms
         }.get(ev.name)
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
@@ -905,6 +906,45 @@ class LiveAgent:
             return {"ok": False, "error": "không gửi được qua Telegram (thử nhắn /sethome cho bot)"}
         await self.s.emit("say", text=f"📱 đã gửi vào Telegram: {phone.clean(text)}"[:300])
         return {"ok": True}
+
+    async def tool_ask_hermes(self, task: str = "", stop: bool = False) -> dict:
+        """Start (or stop) a job for Hermes Agent (hermes.py). It runs beside
+        the session and reports when it is done."""
+        job = getattr(self, "hermes_job", None)
+        running = job is not None and not job.done()
+        if stop:
+            if not running:
+                return {"ok": False, "error": "Hermes không có việc nào đang làm"}
+            job.cancel()
+            await self.s.emit("say", text="🪽 đã thôi chờ Hermes")
+            return {"ok": True}
+        refused = (
+            "chế độ thử: không gửi"
+            if self.s.mode != "drive"
+            else "chưa bật Hermes"
+            if not hermes.available()
+            else "Hermes đang làm việc khác (nói “dừng việc của Hermes”)"
+            if running
+            else ("thiếu việc cần nhờ" if not task.strip() else None)
+        )
+        if refused:
+            return {"ok": False, "error": refused}
+        self.hermes_job = asyncio.create_task(self._hermes(task.strip()))
+        self.tasks.add(self.hermes_job)  # stopping the session stops it too
+        self.hermes_job.add_done_callback(self.tasks.discard)
+        await self.s.emit("say", text="🪽 đã gửi cho Hermes, xong sẽ báo")
+        return {"ok": True, "started": True}
+
+    async def _hermes(self, task: str) -> None:
+        try:
+            ok, reply = await hermes.ask(task)
+        except TimeoutError:
+            ok, reply = False, "quá 10 phút, đã thôi chờ"
+        except OSError as exc:
+            ok, reply = False, str(exc)
+        await self.s.emit("say", text=f"🪽 {'✓' if ok else '✗'} {' '.join(reply.split())}"[:600])
+        if os.environ.get("FREEFALL_TELEGRAM_NOTIFY") != "0" and phone.available():
+            await asyncio.to_thread(phone.send, f"Hermes · {task[:100]}\n{reply}", 3500)
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
         """Draw lines only (draw.py), through the same path as act: the brain's

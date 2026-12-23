@@ -35,6 +35,12 @@ export FREEFALL_LIVE_OPEN="${FREEFALL_LIVE_OPEN:-1}"
 # chính bạn trên máy (freefall-cmd, plugin Hermes). Đặt 0 để tắt.
 export FREEFALL_TELEGRAM="${FREEFALL_TELEGRAM:-1}"
 export FREEFALL_REMOTE="${FREEFALL_REMOTE:-1}"
+# "Nhờ Hermes ...": giao việc dài, nhắc lịch cho Hermes Agent (hỏi lại trước khi
+# gửi). Đặt 0 để tắt. Muốn Hermes dùng model khác mặc định: ghi
+# FREEFALL_HERMES_MODEL và FREEFALL_HERMES_PROVIDER vào hermes.env.
+HERMES_ENV="${XDG_CONFIG_HOME:-$HOME/.config}/freefall/hermes.env"
+if [ -f "$HERMES_ENV" ]; then set -a; . "$HERMES_ENV"; set +a; fi
+export FREEFALL_HERMES="${FREEFALL_HERMES:-1}"
 # Chờ bạn ngừng lâu hơn rồi mới coi là nói xong; nhìn màn hình rõ hơn (cùng số token).
 export FREEFALL_LIVE_SILENCE_MS="${FREEFALL_LIVE_SILENCE_MS:-800}"
 export FREEFALL_LIVE_MEDIA_RESOLUTION="${FREEFALL_LIVE_MEDIA_RESOLUTION:-MEDIA_RESOLUTION_MEDIUM}"

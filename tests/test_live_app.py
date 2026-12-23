@@ -57,13 +57,13 @@ def test_dry_run_is_passed_to_the_session():
 
 
 def test_every_tile_is_a_built_in_command():
-    from freefall.live.ptt import COMMANDS
+    from freefall.live.ptt import COMMANDS, NO, YES
 
     said = [c.say for c in COMMANDS] + ["tìm trên trang"]
     for _, tiles in _app().GROUPS:
         for label, _, phrase in tiles:
             if not phrase.endswith(" "):  # the rest is typed by the user
-                assert any(phrase in say for say in said), label
+                assert phrase in YES | NO or any(phrase in say for say in said), label
 
 
 def test_todays_spend_comes_from_the_brains_file(tmp_path):

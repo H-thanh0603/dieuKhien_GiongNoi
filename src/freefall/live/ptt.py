@@ -22,6 +22,7 @@ import json
 import os
 import sys
 import time
+import unicodedata
 import wave
 from contextlib import suppress
 from dataclasses import dataclass
@@ -31,7 +32,7 @@ from typing import Any, AsyncIterator, Sequence
 import httpx
 
 from ..types import Frame, ToolSpec
-from . import appclick, page, phone, remote, web_task
+from . import appclick, hermes, page, phone, remote, web_task
 from . import ear as local_ear
 from .base import PRICES, LiveEvent, Usage
 
@@ -65,6 +66,34 @@ SEND_PHONE = ToolSpec(
     "phone or Telegram.",
     {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
 )
+ASK_HERMES = ToolSpec(
+    "ask_hermes",
+    "Hand a job to Hermes, the user's assistant agent: a reminder or something on a schedule, remembering something, "
+    "research, a long job with files. The user is asked to confirm before it is sent.",
+    {
+        "type": "object",
+        "properties": {"task": {"type": "string", "description": "the request in Vietnamese, in the user's words"}},
+        "required": ["task"],
+    },
+)
+HERMES_RULE = (
+    "\nWhen they ask Hermes (nhờ Hermes, hỏi Hermes, bảo Hermes; it may be misheard) or ask to be reminded of "
+    "something later, call ask_hermes once with the whole request and nothing else."
+)
+YES = frozenset({"đồng ý", "đồng ý gửi", "gửi đi", "ok gửi", "ok", "oke", "okay"})
+NO = frozenset({"hủy", "huỷ", "không", "thôi", "bỏ đi", "không gửi"})
+CONFIRM = {
+    "confirm": {
+        "type": "choice",
+        "instructions": "The speaker was just asked, in Vietnamese, whether to send a job to their assistant.",
+        "criteria": {
+            "yes": "clearly agrees to send it",
+            "no": "refuses or cancels it",
+            "other": "anything else: a new request, a question, a change to the job, noise",
+        },
+    }
+}
+PENDING_S = 120  # a question left open this long is dropped
 WEB_RULE = (
     "\nWhen one address is not the whole job on a website (search and then play or open a result, look something up "
     "and answer, fill in a form), call web_task once and nothing else: not open, act or find."
@@ -132,6 +161,7 @@ COMMANDS = (
         sure=0.6,
     ),
     Command("stop_web", "dừng việc trên web", "stop the job being done on a website in Freefall's browser", sure=0.6),
+    Command("stop_hermes", "dừng việc của Hermes", "stop or cancel the job Hermes is doing", sure=0.6),
 )
 OTHER = "other_request"
 NOT_A_COMMAND = "not_a_command"
@@ -274,6 +304,8 @@ class PttBackend:
         self.row: dict | None = None  # this request, for the journal
         self.said: list[str] | None = None  # what is shown, for a remote caller
         self.listener: Any = None
+        self.outside = False  # this request came from another program
+        self.pending: tuple[str, float] | None = None  # a job for Hermes, not yet confirmed
         self.worker: asyncio.Task | None = None
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
@@ -349,6 +381,7 @@ class PttBackend:
         while True:
             kind, (data, seconds), done = await self.requests.get()
             self.row, self.said = None, None
+            self.outside = done is not None
             if done is not None:
                 self._show(f"📱 từ Telegram: {data}")
                 self.said = []
@@ -382,12 +415,18 @@ class PttBackend:
             if words:
                 self.out.put_nowait(LiveEvent("transcript_in", text=words, final=True))
         block = decision_input(data, words) if kind == "audio" else data
+        # Only the person at the machine answers the question, never a command from outside.
+        if self.pending is not None and not self.outside:
+            if await self._confirmed(kind, words if kind == "audio" else data, block, seconds, started):
+                return
         choice, confidence = OTHER, 0.0
         offered = self.commands
         if not (page.available() or appclick.available()):
             offered = {id: c for id, c in offered.items() if not c.page}
         if not web_task.available():
             offered = {id: c for id, c in offered.items() if id != "stop_web"}
+        if not hermes.available():
+            offered = {id: c for id, c in offered.items() if id != "stop_hermes"}
         try:
             choice, confidence, used = await self.api.decide(self.model, block, offered)
             self._decided(kind, used)
@@ -408,8 +447,9 @@ class PttBackend:
                 if not await self._click_on_page(kind, block):
                     self._show("… đang xem màn hình")
                     await self._helper(kind, data, words)
-            elif command.id == "stop_web":
-                result = await self._call("web_task", {"stop": True})
+            elif command.id in ("stop_web", "stop_hermes"):
+                tool = "web_task" if command.id == "stop_web" else "ask_hermes"
+                result = await self._call(tool, {"stop": True})
                 if not result.get("ok", True):
                     self._show(str(result.get("error") or ""))
             elif command.open:
@@ -424,6 +464,42 @@ class PttBackend:
         else:
             self._show("… đang xem màn hình")
             await self._helper(kind, data, words)
+
+    def _offer(self, task: str) -> None:
+        """Ask before anything goes to Hermes: it can act on this computer, and
+        the sentence may have been misheard, or written by text on screen."""
+        if self.outside or not task:
+            self._show("✗ việc nhờ Hermes chỉ nhận khi bạn nói hoặc gõ trên máy")
+            return
+        self.pending = (task[:1000], time.monotonic())
+        self._show(f"🪽 Gửi cho Hermes: “{self.pending[0]}”. Nói “đồng ý” để gửi, “hủy” để bỏ.")
+
+    async def _confirmed(self, kind: str, said: str, block: Any, seconds: float, started: float) -> bool:
+        """The answer to _offer. False when this request is something else."""
+        task, asked = self.pending
+        self.pending = None
+        if time.monotonic() - asked > PENDING_S:
+            return False
+        plain = " ".join(unicodedata.normalize("NFC", said).lower().split()).strip(" .!,?")
+        verdict = "yes" if plain in YES else "no" if plain in NO else "other"
+        if verdict == "other":
+            try:
+                choice, confidence, used = await self.api._choose(self.model, block, CONFIRM)
+                self._decided(kind, used)
+                verdict = choice if confidence >= SURE else "other"
+            except (RuntimeError, httpx.HTTPError, KeyError, ValueError) as exc:
+                self._show(f"(model quyết định lỗi: {exc})"[:160])
+        if verdict == "other":
+            self._show("(chưa gửi gì cho Hermes)")
+            return False
+        self._log(seconds, f"hermes_{verdict}", 1, time.monotonic() - started, "command")
+        if verdict == "no":
+            self._show("đã bỏ, không gửi cho Hermes")
+            return True
+        result = await self._call("ask_hermes", {"task": task})
+        if not result.get("ok", True):
+            self._show(f"✗ {str(result.get('error') or '')[:120]}")
+        return True
 
     def _answer(self) -> str:
         """What to tell a remote caller about the request just handled."""
@@ -477,7 +553,7 @@ class PttBackend:
             result = await asyncio.wait_for(done, 90)
         finally:
             self.waiting.pop(call_id, None)
-        if name in ("act", "open", "draw", "web_task", "send_to_phone") or (
+        if name in ("act", "open", "draw", "web_task", "send_to_phone", "ask_hermes") or (
             name == "page" and args.get("op") == "click"
         ):
             result = dict(result)
@@ -501,13 +577,15 @@ class PttBackend:
         else:
             parts.append({"text": f"Above: the screen now. The user typed: {data}"})
         contents = [{"role": "user", "parts": parts}]
-        system = self.system + (WEB_RULE if web_task.available() else "")
+        asking = hermes.available() and not self.outside
+        system = self.system + (WEB_RULE if web_task.available() else "") + (HERMES_RULE if asking else "")
         declarations = [
             {"name": t.name, "description": t.description, **({"parameters": t.parameters} if t.parameters else {})}
             for t in [
                 *self.tools,
                 *([WEB_TASK] if web_task.available() else []),
                 *([SEND_PHONE] if phone.available() else []),
+                *([ASK_HERMES] if asking else []),
             ]
         ]
         failed = False
@@ -529,6 +607,9 @@ class PttBackend:
                 if not call:
                     continue
                 name = call.get("name", "")
+                if name == "ask_hermes":  # nothing runs until the user says so
+                    self._offer(str((call.get("args") or {}).get("task") or "").strip())
+                    return
                 if broke or (failed and name == "say"):
                     result = {"ok": False, "error": "skipped"}
                 else:

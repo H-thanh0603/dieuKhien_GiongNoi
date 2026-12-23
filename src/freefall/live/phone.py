@@ -28,23 +28,27 @@ def available() -> bool:
     return os.environ.get("FREEFALL_TELEGRAM") == "1" and tool() is not None
 
 
-def clean(text: str) -> str:
+def clean(text: str, limit: int = MAX_CHARS) -> str:
     """Words only: `hermes send` attaches the file a "MEDIA:path" names, and a
     page on screen must not be able to make the model send one."""
-    return re.sub(r"(?i)media\s*:", "media ", text).strip()[:MAX_CHARS]
+    return re.sub(r"(?i)media\s*:", "media ", text).strip()[:limit]
+
+
+def clean_env() -> dict[str, str]:
+    """For Hermes: it has its own keys, and ours are not its business."""
+    return {k: v for k, v in os.environ.items() if not (k.startswith("FREEFALL_") or k.endswith("_API_KEY"))}
 
 
 def _hermes(args: list[str], text: str = "") -> subprocess.CompletedProcess | None:
-    env = {k: v for k, v in os.environ.items() if not (k.startswith("FREEFALL_") or k.endswith("_API_KEY"))}
     try:
         return subprocess.run(
-            [tool(), "send", *args], input=text, capture_output=True, text=True, timeout=TIMEOUT_S, env=env
+            [tool(), "send", *args], input=text, capture_output=True, text=True, timeout=TIMEOUT_S, env=clean_env()
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
 
 
-def _only_dm() -> str | None:
+def only_dm() -> str | None:
     """Without a home channel: the one private chat the bot knows, if there is
     exactly one. With several, nobody is picked."""
     done = _hermes(["--list", "--json"])
@@ -56,10 +60,10 @@ def _only_dm() -> str | None:
     return f"telegram:{dms[0]}" if len(dms) == 1 else None
 
 
-def send(text: str) -> bool:
+def send(text: str, limit: int = MAX_CHARS) -> bool:
     """To the user's Telegram: the home channel Hermes has, else their private
     chat with the bot. Blocks."""
-    text = clean(text)
+    text = clean(text, limit)
     if not text or not available():
         return False
     target: str | None = "telegram"
@@ -69,6 +73,6 @@ def send(text: str) -> bool:
             return False
         if done.returncode == 0:
             return True
-        if target != "telegram" or not (target := _only_dm()):
+        if target != "telegram" or not (target := only_dm()):
             break
     return False

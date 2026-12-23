@@ -156,7 +156,8 @@ Cần [Hermes Agent](https://github.com/NousResearch/hermes-agent) đã nối Te
   báo về (tắt bằng `FREEFALL_TELEGRAM_NOTIFY=0`; tắt hẳn bằng
   `FREEFALL_TELEGRAM=0`). Chưa đặt kênh chính thì tin đi vào chat riêng với bot.
 - **Ra lệnh từ điện thoại:** `scripts/linux-live/install.sh --hermes`, rồi nhắn
-  `/ff tạm dừng`, `/ff mở YouTube`. Lệnh `/ff` chạy thẳng, không qua model. Nhắn
+  `/ff tạm dừng`, `/ff mở YouTube`. Lệnh `/ff` không qua model của Hermes;
+  freefall vẫn dùng Gemini để hiểu lệnh. Nhắn
   bằng lời thường thì Hermes có thể tự dùng công cụ `freefall_command`.
 - Freefall phải đang bật trên máy. Lệnh đi qua một socket chỉ tài khoản của bạn
   mở được (`$XDG_RUNTIME_DIR/freefall-cmd/`), không mở cổng mạng nào. Tắt bằng
@@ -164,6 +165,24 @@ Cần [Hermes Agent](https://github.com/NousResearch/hermes-agent) đã nối Te
 - Ai điều khiển được Telegram của bạn thì điều khiển được máy: hãy bật xác minh
   hai bước cho Telegram.
 - Trong terminal cũng dùng được: `freefall-cmd "cuộn xuống"`.
+
+### Nhờ Hermes (việc dài, nhắc lịch)
+
+1. Nói hoặc gõ "nhờ Hermes ...", ví dụ "nhờ Hermes nhắc tôi 9 giờ tối ôn bài".
+2. Freefall đọc lại câu sẽ gửi. Nói "đồng ý" để gửi, "hủy" để bỏ. Câu hỏi hết
+   hạn sau 2 phút.
+3. Kết quả hiện trong cửa sổ và gửi vào Telegram. Hỏi tiếp bằng "hỏi Hermes ...";
+   sau 6 giờ không dùng thì bắt đầu cuộc trò chuyện mới.
+
+- Hermes chạy được lệnh trên máy. Không ai duyệt giữa chừng nên lệnh nó coi là
+  nguy hiểm sẽ bị chặn, nhưng hãy đọc kỹ câu trước khi đồng ý.
+- Lệnh từ Telegram (`/ff`) không được nhờ Hermes hay đồng ý thay bạn.
+- "dừng việc của Hermes" để thôi chờ và ngắt lệnh đang chạy. Mỗi lần một việc,
+  tối đa 10 phút.
+- Model khác mặc định của Hermes: ghi vào `~/.config/freefall/hermes.env` hai
+  dòng `FREEFALL_HERMES_MODEL=...` và `FREEFALL_HERMES_PROVIDER=...`.
+- Tắt bằng `FREEFALL_HERMES=0`.
+- Câu bạn đồng ý gửi đi tới nhà cung cấp model mà Hermes dùng, không chỉ Google.
 
 ## 7. Tự chuyển sang cửa sổ vừa mở
 

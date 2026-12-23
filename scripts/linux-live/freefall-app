@@ -10,17 +10,57 @@ Needs the system's Python with GTK 4 and libadwaita (python3-gi, gir1.2-adw-1).
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import shutil
 import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 APP_ID = "org.freefall.App"
-EXAMPLES = ("mở YouTube", "tạm dừng", "cuộn xuống", "mở tab mới")
+# The tiles: (label, icon, what is sent). A trailing space means "finish the
+# sentence": it goes into the entry instead. Each is a command of ptt.COMMANDS.
+GROUPS = (
+    (
+        "Mở nhanh",
+        (
+            ("YouTube", "media-playback-start", "mở YouTube"),
+            ("Chrome", "web-browser", "mở Chrome"),
+            ("Gmail", "mail-unread", "mở Gmail"),
+            ("Telegram", "send-to", "mở Telegram"),
+            ("chess.com", "applications-games", "mở chess.com"),
+            ("Cài đặt", "emblem-system", "mở Cài đặt"),
+        ),
+    ),
+    (
+        "Trang web",
+        (
+            ("Tab mới", "tab-new", "mở tab mới"),
+            ("Đóng tab", "window-close", "đóng tab"),
+            ("Mở lại tab", "edit-undo", "mở lại tab vừa đóng"),
+            ("Quay lại", "go-previous", "quay lại trang trước"),
+            ("Cuộn xuống", "go-down", "cuộn xuống"),
+            ("Cuộn lên", "go-up", "cuộn lên"),
+            ("Tải lại", "view-refresh", "tải lại trang"),
+            ("Bấm theo tên", "input-mouse", "bấm vào "),
+        ),
+    ),
+    (
+        "Video YouTube",
+        (
+            ("Dừng / phát", "media-playback-pause", "tạm dừng"),
+            ("Bài tiếp", "media-skip-forward", "bài tiếp theo"),
+            ("Tua lại", "media-seek-backward", "tua lại 10 giây"),
+            ("Tua tới", "media-seek-forward", "tua tới 10 giây"),
+            ("Toàn màn hình", "view-fullscreen", "toàn màn hình"),
+            ("Tiếng", "audio-volume-muted", "tắt / mở tiếng video"),
+        ),
+    ),
+)
 SPEAKERS = (("🗣  bạn: ", "you"), ("⌨  bạn: ", "you"), ("🤖 freefall: ", "machine"), ("💬 ", "machine"))
 
 
@@ -58,6 +98,14 @@ def beneath(windows: list[dict], own_pid: int) -> int | None:
     return others[-1]["id"] if others else None
 
 
+def today_spend(path: Path, day: str) -> float:
+    """What was spent on `day`, from the file the brain keeps (live/limit.py)."""
+    try:
+        return float(json.loads(path.read_text()).get(day, 0))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 0.0
+
+
 def _desktop():
     """freefall.live.desktop without the package around it: standard library only."""
     path = HERE.parent.parent / "src/freefall/live/desktop.py"
@@ -85,110 +133,251 @@ def build(extra: list[str]):
     from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
     desktop = _desktop()
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    spend = state / "freefall-live/spend.json"
+    day_cap = float(os.environ.get("FREEFALL_LIVE_MAX_USD_DAY") or 3)
+
     css = """
-    .bubble { padding: 8px 12px; border-radius: 14px; }
-    .you { background: @accent_bg_color; color: @accent_fg_color; }
-    .machine { background: alpha(currentColor, 0.09); }
-    .talk { font-size: 1.25em; padding: 14px; }
+    .hero { padding: 22px 12px 16px; border-radius: 22px;
+            background-image: linear-gradient(160deg, alpha(#7c5cff, 0.22), alpha(#22c1f1, 0.10)); }
+    .mic { min-width: 104px; min-height: 104px; border-radius: 999px; color: white;
+           background-image: linear-gradient(135deg, #7c5cff, #22a6f1);
+           box-shadow: 0 8px 24px alpha(#5b4bff, 0.40); }
+    .mic:hover { filter: brightness(1.12); }
+    .mic:disabled { background-image: none; background-color: alpha(currentColor, 0.14);
+                    color: alpha(currentColor, 0.45); box-shadow: none; }
+    .mic.live { background-image: linear-gradient(135deg, #ff4d6d, #ff8a4c);
+                animation: pulse 1.3s ease-out infinite; }
+    @keyframes pulse { from { box-shadow: 0 0 0 0 alpha(#ff4d6d, 0.60); }
+                       to { box-shadow: 0 0 0 22px alpha(#ff4d6d, 0); } }
+    .tile { padding: 8px 2px; border-radius: 12px; font-weight: normal; }
+    .group { font-weight: bold; font-size: 0.85em; }
+    .bubble { padding: 9px 14px; border-radius: 16px; }
+    .you { background-image: linear-gradient(135deg, #7c5cff, #4f7df5); color: white;
+           border-bottom-right-radius: 4px; }
+    .machine { background: alpha(currentColor, 0.09); border-bottom-left-radius: 4px; }
+    .result { padding: 4px 10px; border-radius: 999px; background: alpha(currentColor, 0.06); }
+    .result.ok { color: @success_color; }
+    .bot { min-width: 28px; min-height: 28px; border-radius: 999px; color: white;
+           background-image: linear-gradient(135deg, #7c5cff, #22a6f1); }
+    .send { color: white; background-image: linear-gradient(135deg, #7c5cff, #22a6f1); }
+    .result.bad { color: @error_color; }
     """
+
+    def icon(name: str, size: int = 16):
+        return Gtk.Image(icon_name=f"{name}-symbolic", pixel_size=size)
+
+    def label(text: str, *classes: str, **props):
+        made = Gtk.Label(label=text, wrap=True, **props)
+        for name in classes:
+            made.add_css_class(name)
+        return made
+
+    def margins(widget, size: int):
+        for side in ("top", "bottom", "start", "end"):
+            getattr(widget, f"set_margin_{side}")(size)
+        return widget
 
     class Window(Adw.ApplicationWindow):
         def __init__(self, app):
-            super().__init__(application=app, title="Freefall", default_width=440, default_height=660)
+            super().__init__(application=app, title="Freefall", default_width=940, default_height=720)
+            self.set_size_request(360, 560)
             self.child: subprocess.Popen | None = None
-            self.ready = self.listening = self.closing = False
+            self.ready = self.listening = self.closing = self.restart = False
+            self.asked = 0
 
+            self.split = Adw.OverlaySplitView(min_sidebar_width=280, max_sidebar_width=320, sidebar_width_fraction=0.32)
+            self.split.set_sidebar(self.build_sidebar())
+            self.split.set_content(self.build_content())
+            self.set_content(self.split)
+            narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 720sp"))
+            narrow.add_setter(self.split, "collapsed", True)
+            narrow.add_setter(self.split, "show-sidebar", False)
+            self.add_breakpoint(narrow)
+            self.connect("close-request", self.on_close)
+            self.show_state("off")
+            self.show_spend()
+
+        # ------------------------------------------------------------- layout
+        def build_sidebar(self):
+            column = margins(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8), 12)
+            self.tiles = column
+            for title, tiles in GROUPS:
+                column.append(label(title, "group", "dim-label", xalign=0))
+                grid = Gtk.Grid(column_spacing=8, row_spacing=8, column_homogeneous=True, margin_bottom=8)
+                for at, (name, symbol, phrase) in enumerate(tiles):
+                    face = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                    face.append(icon(symbol, 20))
+                    face.append(label(name, "caption", justify=Gtk.Justification.CENTER))
+                    tooltip = (
+                        "Gõ tiếp tên nút hoặc link (cần tiện ích Chrome)" if phrase.endswith(" ") else f"“{phrase}”"
+                    )
+                    tile = Gtk.Button(child=face, tooltip_text=tooltip)
+                    tile.add_css_class("tile")
+                    tile.connect("clicked", lambda _, p=phrase: self.pick(p))
+                    grid.attach(tile, at % 3, at // 3, 1, 1)
+                column.append(grid)
+            view = Adw.ToolbarView()
+            bar = Adw.HeaderBar(show_end_title_buttons=False)
+            bar.set_title_widget(Adw.WindowTitle(title="Lệnh nhanh", subtitle="Bấm một ô, hoặc nói đúng như vậy"))
+            view.add_top_bar(bar)
+            view.set_content(Gtk.ScrolledWindow(child=column, hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True))
+            return view
+
+        def build_content(self):
             bar = Adw.HeaderBar()
+            bar.set_title_widget(Adw.WindowTitle(title="Freefall", subtitle="Điều khiển máy bằng giọng nói"))
+            side = Gtk.ToggleButton(child=icon("sidebar-show"), tooltip_text="Ẩn / hiện lệnh nhanh")
+            self.split.bind_property("show-sidebar", side, "active", 3)  # both ways, from the start
+            bar.pack_start(side)
             self.power = Gtk.Button()
             self.power.connect("clicked", lambda *_: self.stop() if self.child else self.start())
-            bar.pack_start(self.power)
-            self.dry = Gtk.CheckButton(label="Chạy thử", tooltip_text="Chỉ cho biết sẽ làm gì, không bấm thật")
-            bar.pack_end(self.dry)
+            bar.pack_end(self.power)
+            clear = Gtk.Button(child=icon("user-trash"), tooltip_text="Xoá hội thoại")
+            clear.connect("clicked", lambda *_: self.clear())
+            bar.pack_end(clear)
 
-            self.status = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER)
-            self.status.add_css_class("title-3")
-            self.hint = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER)
-            self.hint.add_css_class("dim-label")
-            self.talk = Gtk.Button()
-            self.talk.add_css_class("pill")
-            self.talk.add_css_class("talk")
+            self.mic_face = Gtk.Stack()
+            self.mic_face.add_named(icon("audio-input-microphone", 44), "talk")
+            self.mic_face.add_named(icon("media-playback-stop", 40), "stop")
+            self.mic_face.add_named(Adw.Spinner(width_request=40, height_request=40), "busy")
+            self.talk = Gtk.Button(child=self.mic_face, halign=Gtk.Align.CENTER, margin_bottom=8)
+            self.talk.add_css_class("mic")
             self.talk.connect("clicked", lambda *_: self.send("/talk"))
+            self.status = label("", "title-2", justify=Gtk.Justification.CENTER)
+            self.hint = label("", "dim-label", justify=Gtk.Justification.CENTER)
+            hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            hero.add_css_class("hero")
+            for part in (self.talk, self.status, self.hint):
+                hero.append(part)
 
-            self.log = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            self.log = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, valign=Gtk.Align.START)
             self.scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER, child=self.log)
-            # Stay at the newest line.
-            self.scroll.get_vadjustment().connect("changed", lambda a: a.set_value(a.get_upper()))
 
-            self.examples = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=4)
-            for text in EXAMPLES:
-                chip = Gtk.Button(label=text)
-                chip.add_css_class("pill")
-                chip.connect("clicked", lambda _, t=text: self.send(t))
-                self.examples.append(chip)
+            # Stay at the newest line: once the new one has its size.
+            def to_end(adjustment) -> bool:
+                adjustment.set_value(adjustment.get_upper() - adjustment.get_page_size())
+                return False
 
-            self.entry = Gtk.Entry(hexpand=True, placeholder_text="Gõ lệnh, vd: bấm vào Đăng ký")
+            self.scroll.get_vadjustment().connect("changed", lambda a: GLib.idle_add(to_end, a))
+            empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER)
+            empty.append(label("Thử nói: “mở YouTube”", "title-4", justify=Gtk.Justification.CENTER))
+            empty.append(
+                label("Lời bạn nói và việc máy làm sẽ hiện ở đây.", "dim-label", justify=Gtk.Justification.CENTER)
+            )
+            self.middle = Gtk.Stack(vexpand=True)
+            self.middle.add_named(empty, "empty")
+            self.middle.add_named(self.scroll, "log")
+
+            self.entry = Gtk.Entry(hexpand=True, placeholder_text="Hoặc gõ lệnh, vd: bấm vào Đăng ký")
             self.entry.connect("activate", lambda *_: self.submit())
-            self.go = Gtk.Button(label="Gửi")
+            self.go = Gtk.Button(child=icon("go-up"), tooltip_text="Gửi (Enter)")
+            self.go.add_css_class("circular")
+            self.go.add_css_class("send")
             self.go.connect("clicked", lambda *_: self.submit())
-            row = Gtk.Box(spacing=6)
+            row = Gtk.Box(spacing=8)
             row.append(self.entry)
             row.append(self.go)
 
-            self.footer = Gtk.Label(label="Chỉ lời bạn nói lúc bấm nút mới gửi lên Google.", wrap=True)
-            self.footer.add_css_class("caption")
-            self.footer.add_css_class("dim-label")
+            self.dry = Gtk.Switch(valign=Gtk.Align.CENTER, tooltip_text="Chỉ cho biết sẽ làm gì, không bấm thật")
+            self.dry.connect("notify::active", lambda *_: self.on_dry())
+            self.count = label("", "caption", "dim-label", xalign=0, hexpand=True)
+            self.money = label("", "caption", "dim-label")
+            self.meter = Gtk.LevelBar(min_value=0, max_value=1, width_request=70, valign=Gtk.Align.CENTER)
+            stats = Gtk.Box(spacing=8)
+            stats.append(self.dry)
+            stats.append(label("Chạy thử", "caption"))
+            stats.append(self.count)
+            stats.append(self.money)
+            stats.append(self.meter)
 
-            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-            for side in ("top", "bottom", "start", "end"):
-                getattr(body, f"set_margin_{side}")(12)
-            for part in (self.status, self.hint, self.talk, self.scroll, self.examples, row, self.footer):
+            private = label(
+                "Chỉ lời bạn nói lúc bấm nút (và ảnh màn hình khi lệnh cần) mới gửi lên Google.",
+                "caption",
+                "dim-label",
+                justify=Gtk.Justification.CENTER,
+            )
+            body = margins(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12), 16)
+            for part in (hero, self.middle, row, stats, private):
                 body.append(part)
             view = Adw.ToolbarView()
             view.add_top_bar(bar)
-            view.set_content(body)
-            self.set_content(view)
-            self.connect("close-request", self.on_close)
-            self.show_state("off")
+            view.set_content(Adw.Clamp(child=body, maximum_size=680))
+            return view
 
         # -------------------------------------------------------------- state
         def show_state(self, state: str, note: str = "") -> None:
             running = self.child is not None
             title, hint = {
-                "off": ("Đang tắt", "Bấm “Bật” để bắt đầu."),
+                "off": ("Đang tắt", "Bấm “Bật” ở góc trên để bắt đầu."),
                 "starting": ("Đang khởi động…", "Nếu GNOME hỏi quyền chia sẻ màn hình và phím tắt, hãy cho phép."),
-                "ready": ("Sẵn sàng", "Giữ Ctrl+Alt+Space rồi nói, hoặc bấm nút bên dưới."),
-                "listening": ("● Đang nghe…", "Nói xong thì ngừng một chút."),
-                "thinking": ("Đang xử lý…", ""),
+                "ready": ("Sẵn sàng", "Bấm mic, hoặc giữ Ctrl+Alt+Space ở bất cứ đâu rồi nói."),
+                "listening": ("Đang nghe…", "Nói xong thì ngừng một chút, hoặc bấm nút vuông."),
+                "thinking": ("Đang xử lý…", "Chờ một chút."),
             }[state]
             if state == "ready" and self.dry.get_active():
-                title = "Sẵn sàng (chạy thử)"
+                title = "Sẵn sàng · chạy thử"
             self.status.set_label(title)
             self.hint.set_label(note or hint)
             self.ready = state not in ("off", "starting")
             self.listening = state == "listening"
-            self.talk.set_label("■  Xong" if self.listening else "🎤  Bấm để nói")
-            for widget in (self.talk, self.entry, self.go, self.examples):
+            self.mic_face.set_visible_child_name(
+                {"listening": "stop", "starting": "busy", "thinking": "busy"}.get(state, "talk")
+            )
+            (self.talk.add_css_class if self.listening else self.talk.remove_css_class)("live")
+            self.talk.set_tooltip_text("Xong" if self.listening else "Bấm để nói")
+            for widget in (self.talk, self.entry, self.go, self.tiles):
                 widget.set_sensitive(self.ready)
-            self.dry.set_sensitive(not running)
             self.power.set_label("Tắt" if running else "Bật")
             for name, on in (("suggested-action", not running), ("destructive-action", running)):
                 (self.power.add_css_class if on else self.power.remove_css_class)(name)
-            (self.talk.remove_css_class if self.listening else self.talk.add_css_class)("suggested-action")
-            (self.talk.add_css_class if self.listening else self.talk.remove_css_class)("destructive-action")
+
+        def show_spend(self) -> None:
+            spent = today_spend(spend, time.strftime("%Y-%m-%d"))
+            cap = f" / ${day_cap:g}" if day_cap else ""
+            self.money.set_label(f"Hôm nay ~${spent:.2f}{cap}")
+            self.meter.set_visible(bool(day_cap))
+            self.meter.set_value(min(spent / day_cap, 1.0) if day_cap else 0)
+            self.count.set_label(f"· {self.asked} lệnh")
 
         def add(self, kind: str, text: str) -> None:
-            label = Gtk.Label(label=text, wrap=True, xalign=0, selectable=True, max_width_chars=36)
             if kind in ("you", "machine"):
-                label.add_css_class("bubble")
-                label.add_css_class(kind)
-                label.set_halign(Gtk.Align.END if kind == "you" else Gtk.Align.START)
+                mine = kind == "you"
+                said = label(text, "bubble", kind, xalign=0, selectable=True, max_width_chars=40)
+                when = label(time.strftime("%H:%M"), "caption", "dim-label", xalign=1 if mine else 0)
+                column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                column.append(said)
+                column.append(when)
+                row = Gtk.Box(spacing=8, halign=Gtk.Align.END if mine else Gtk.Align.START)
+                if not mine:
+                    face = Gtk.CenterBox(valign=Gtk.Align.START)
+                    face.set_center_widget(icon("computer", 14))
+                    face.add_css_class("bot")
+                    row.append(face)
+                row.append(column)
+                self.asked += mine
             else:
-                label.add_css_class("caption")
-                label.add_css_class("error" if kind == "error" else "dim-label")
-                label.set_margin_start(12)
-            self.log.append(label)
+                mark, tone = {"done": ("object-select", "ok"), "error": ("dialog-error", "bad")}.get(
+                    kind, ("dialog-information", "")
+                )
+                row = Gtk.Box(spacing=6, halign=Gtk.Align.START, margin_start=36)
+                row.add_css_class("result")
+                if tone:
+                    row.add_css_class(tone)
+                row.append(icon(mark, 14))
+                row.append(label(text.lstrip("✓✗○ "), "caption", xalign=0, max_width_chars=44))
+            self.log.append(row)
             while len(list(self.log)) > 200:
                 self.log.remove(self.log.get_first_child())
+            self.middle.set_visible_child_name("log")
+            self.show_spend()
+
+        def clear(self) -> None:
+            while child := self.log.get_first_child():
+                self.log.remove(child)
+            self.asked = 0
+            self.middle.set_visible_child_name("empty")
+            self.show_spend()
 
         # ------------------------------------------------------------ session
         def start(self) -> None:
@@ -225,7 +414,8 @@ def build(extra: list[str]):
                 elif kind in ("listening", "thinking"):
                     self.show_state(kind)
                 elif kind == "cost":
-                    self.footer.set_label(text)
+                    self.show_spend()
+                    self.add("info", text)
                 elif kind == "stopped":
                     self.add("info", f"Đã dừng: {text}")
                 else:
@@ -239,9 +429,19 @@ def build(extra: list[str]):
                 self.child = None
                 failed = not self.ready and code not in (0, 130, -signal.SIGINT)
                 self.show_state("off", "Không khởi động được, xem dòng báo lỗi bên dưới." if failed else "")
+                self.show_spend()
                 if self.closing:
                     self.destroy()
+                elif self.restart:
+                    self.restart = False
+                    self.start()
             return False
+
+        def on_dry(self) -> None:
+            """The mode is fixed when a session starts: start a new one."""
+            if self.child is not None and not self.restart:
+                self.restart = True
+                self.stop()
 
         def stop(self) -> None:
             child = self.child
@@ -273,6 +473,16 @@ def build(extra: list[str]):
             return True
 
         # ------------------------------------------------------------ sending
+        def pick(self, phrase: str) -> None:
+            if self.split.get_collapsed():
+                self.split.set_show_sidebar(False)
+            if phrase.endswith(" "):
+                self.entry.set_text(phrase)
+                self.entry.grab_focus()
+                self.entry.set_position(-1)
+            else:
+                self.send(phrase)
+
         def submit(self) -> None:
             if text := self.entry.get_text().strip():
                 self.entry.set_text("")

@@ -53,3 +53,23 @@ def test_dry_run_is_passed_to_the_session():
     app = _app()
     assert "dry-run" in app.command([], True) and "dry-run" not in app.command([], False)
     assert app.command(["--seconds", "9"], False)[-3:] == [str(PATH.parent / "freefall-ptt"), "--seconds", "9"]
+
+
+def test_every_tile_is_a_built_in_command():
+    from freefall.live.ptt import COMMANDS
+
+    said = [c.say for c in COMMANDS] + ["tìm trên trang"]
+    for _, tiles in _app().GROUPS:
+        for label, _, phrase in tiles:
+            if phrase != "bấm vào ":
+                assert any(phrase in say for say in said), label
+
+
+def test_todays_spend_comes_from_the_brains_file(tmp_path):
+    app = _app()
+    path = tmp_path / "spend.json"
+    assert app.today_spend(path, "2026-01-02") == 0.0
+    path.write_text('{"2026-01-01": 1.5, "2026-01-02": 0.25}')
+    assert app.today_spend(path, "2026-01-02") == 0.25
+    path.write_text("not json")
+    assert app.today_spend(path, "2026-01-02") == 0.0

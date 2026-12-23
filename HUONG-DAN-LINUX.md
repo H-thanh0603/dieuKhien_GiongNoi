@@ -53,10 +53,16 @@ Cách dễ nhất: mở ứng dụng **Freefall giọng nói** trong danh sách 
 gõ `freefall-app`).
 
 - **Bật / Tắt** ở góc trên. Đóng cửa sổ là phiên dừng.
-- **Bấm để nói**, hoặc giữ `Ctrl+Alt+Space` khi đang ở cửa sổ khác.
-- Gõ lệnh, hoặc bấm một câu mẫu. Cửa sổ trả lại ứng dụng bạn đang dùng rồi mới
-  làm, nên khi nó bị che thì câu trả lời hiện ở thông báo.
-- **Chạy thử**: chỉ cho biết sẽ làm gì, không bấm thật (chọn trước khi bật).
+- **Nút mic** ở giữa để nói, hoặc giữ `Ctrl+Alt+Space` khi đang ở cửa sổ khác.
+  Đang nghe thì nút chuyển đỏ và nhấp nháy.
+- **Lệnh nhanh** bên trái: mở ứng dụng, điều khiển tab, video YouTube. Bấm một ô
+  là chạy; “Bấm theo tên” thì gõ tiếp tên rồi Enter. Cửa sổ hẹp thì cột này ẩn,
+  mở bằng nút ở góc trên bên trái.
+- Gõ lệnh ở ô dưới. Cửa sổ trả lại ứng dụng bạn đang dùng rồi mới làm, nên khi
+  nó bị che thì câu trả lời hiện ở thông báo.
+- Công tắc **Chạy thử**: chỉ cho biết sẽ làm gì, không bấm thật (đổi lúc đang bật
+  thì phiên khởi động lại).
+- Góc dưới: chi phí ước tính hôm nay so với giới hạn ngày.
 
 Cần thêm: `sudo apt install python3-gi gir1.2-adw-1`.
 

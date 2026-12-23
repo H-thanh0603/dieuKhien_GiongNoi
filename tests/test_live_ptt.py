@@ -263,3 +263,34 @@ def test_the_users_own_commands_are_added(tmp_path, capsys):
     assert "lichess" in ptt.question(commands)["intent"]["criteria"]
     path.write_text('[{"id": "x", "say": "x", "when": "x"}]')
     assert "x" not in ptt.load_commands(str(path)) and "bỏ qua" in capsys.readouterr().err
+
+
+def _journal(tmp_path):
+    return json.loads((tmp_path / "freefall-live/ptt.jsonl").read_text())
+
+
+def test_a_screen_that_did_not_change_is_said_and_noted(monkeypatch, tmp_path):
+    still = {"act": {"ok": True, "unchanged": True}}
+    _, shown, _ = run(FakeApi("scroll_down"), monkeypatch, tmp_path, results=still)
+    assert "⚠ màn hình không đổi" in shown
+    assert _journal(tmp_path)["outcome"] == "unchanged"
+
+
+def test_the_helper_is_not_told_that_nothing_changed(monkeypatch, tmp_path):
+    press = [{"functionCall": {"name": "act", "args": {"lines": ["press k"]}}}]
+    api = FakeApi(ptt.OTHER, turns=[press, []])
+    _, shown, _ = run(api, monkeypatch, tmp_path, results={"act": {"ok": True, "unchanged": True}})
+    assert "⚠" in shown and "unchanged" not in json.dumps(api.bodies)
+
+
+def test_the_journal_says_how_each_request_ended(monkeypatch, tmp_path):
+    refused = {"act": {"ok": False, "error": "không thấy cửa sổ"}}
+    for api, results, outcome in (
+        (FakeApi("pause"), None, "ok"),
+        (FakeApi("pause"), refused, "failed"),
+        (FakeApi(ptt.NOT_A_COMMAND), None, "ignored"),
+        (FakeApi(ptt.OTHER), None, "answered"),
+    ):
+        (tmp_path / "freefall-live/ptt.jsonl").unlink(missing_ok=True)
+        run(api, monkeypatch, tmp_path, results=results)
+        assert _journal(tmp_path)["outcome"] == outcome

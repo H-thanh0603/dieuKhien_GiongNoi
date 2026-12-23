@@ -1,6 +1,7 @@
 """The window over freefall-ptt: what it makes of a line, and where it hands focus."""
 
 import importlib.util
+import json
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
@@ -73,3 +74,23 @@ def test_todays_spend_comes_from_the_brains_file(tmp_path):
     assert app.today_spend(path, "2026-01-02") == 0.25
     path.write_text("not json")
     assert app.today_spend(path, "2026-01-02") == 0.0
+
+
+def test_a_warning_is_shown_apart_from_the_reply():
+    app = _app()
+    assert app.parts("⚡ cuộn xuống ⚠ màn hình không đổi") == [
+        ("machine", "⚡ cuộn xuống"),
+        ("warn", "⚠ màn hình không đổi"),
+    ]
+    assert app.parts("⚠ màn hình không đổi") == [("warn", "⚠ màn hình không đổi")]
+    assert app.parts("Dạ.") == [("machine", "Dạ.")]
+
+
+def test_votes_are_kept_for_their_owner_only(tmp_path):
+    app = _app()
+    path = tmp_path / "state/feedback.jsonl"
+    app.record(path, {"vote": "down", "said": "mở chess"})
+    app.record(path, {"vote": "up", "said": "cuộn"})
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [r["vote"] for r in rows] == ["down", "up"] and rows[0]["said"] == "mở chess"
+    assert path.stat().st_mode & 0o777 == 0o600

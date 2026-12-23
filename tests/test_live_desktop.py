@@ -255,3 +255,67 @@ def test_delegation_can_be_turned_off(monkeypatch):
     monkeypatch.setenv("FREEFALL_LIVE_DELEGATE", "0")
     prompt = live_prompt("linux")
     assert "- task(" not in prompt and "- act(" in prompt
+
+
+def _jpeg(*boxes, size=(960, 540)):
+    from io import BytesIO
+
+    from PIL import Image, ImageDraw
+
+    image = Image.new("RGB", size, "black")
+    for box in boxes:
+        ImageDraw.Draw(image).rectangle(box, fill="white")
+    out = BytesIO()
+    image.save(out, "JPEG", quality=90)
+    return out.getvalue()
+
+
+def test_a_small_change_counts_and_our_own_notification_does_not():
+    from freefall.live.agent import screen_changed
+
+    before = _jpeg()
+    assert not screen_changed(before, _jpeg())
+    assert screen_changed(before, _jpeg((100, 400, 112, 412)))  # an icon
+    assert not screen_changed(before, _jpeg((330, 30, 630, 100)))  # the banner
+    assert not screen_changed(before, _jpeg((900, 0, 950, 15)))  # the clock's bar
+
+
+def test_push_to_talk_looks_whether_a_key_did_anything(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from freefall.live import agent as live_agent
+    from freefall.types import Frame
+
+    monkeypatch.setattr(live_agent, "SEEN_S", 0.2)
+    screen = [Frame(_jpeg(), 960, 540, 0.0, seq=1)]
+
+    def press(effect):
+        async def live_act(lines):
+            if effect:
+                screen[0] = Frame(effect, 960, 540, 1.0, seq=screen[0].seq + 1)
+            return [f"{lines[0]} (ok)"]
+
+        async def main():
+            agent = SimpleNamespace(
+                s=SimpleNamespace(
+                    platform="linux",
+                    mode="drive",
+                    live_act=live_act,
+                    clock=SimpleNamespace(now=lambda: 0.0),
+                    ring=SimpleNamespace(newest=lambda: screen[0]),
+                ),
+                act_lock=asyncio.Lock(),
+                backend=SimpleNamespace(hears_utterances=True),
+            )
+
+            async def resolve(line):
+                return line, None
+
+            agent._resolve_line = resolve
+            return await live_agent.LiveAgent.tool_act(agent, ["press pagedown"])
+
+        return asyncio.run(main())
+
+    assert press(None)["unchanged"] is True
+    assert "unchanged" not in press(_jpeg((100, 100, 300, 300)))

@@ -106,6 +106,21 @@ def today_spend(path: Path, day: str) -> float:
         return 0.0
 
 
+def parts(text: str) -> list[tuple[str, str]]:
+    """A reply, with a warning inside it taken out to be shown as one."""
+    said, mark, warning = text.partition("⚠")
+    found = [("machine", said.strip())] if said.strip() else []
+    return found + ([("warn", mark + warning)] if mark else [])
+
+
+def record(path: Path, row: dict) -> None:
+    """Add one vote to the journal, readable by its owner only."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(handle, "a", encoding="utf-8") as file:
+        file.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
 def _desktop():
     """freefall.live.desktop without the package around it: standard library only."""
     path = HERE.parent.parent / "src/freefall/live/desktop.py"
@@ -135,6 +150,7 @@ def build(extra: list[str]):
     desktop = _desktop()
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
     spend = state / "freefall-live/spend.json"
+    feedback = state / "freefall-live/feedback.jsonl"
     day_cap = float(os.environ.get("FREEFALL_LIVE_MAX_USD_DAY") or 3)
 
     css = """
@@ -158,6 +174,9 @@ def build(extra: list[str]):
     .machine { background: alpha(currentColor, 0.09); border-bottom-left-radius: 4px; }
     .result { padding: 4px 10px; border-radius: 999px; background: alpha(currentColor, 0.06); }
     .result.ok { color: @success_color; }
+    .result.warn { color: @warning_color; }
+    .vote { padding: 0 6px; min-height: 22px; min-width: 22px; font-size: 0.85em; }
+    .vote.chosen:disabled { filter: none; background: alpha(currentColor, 0.18); }
     .bot { min-width: 28px; min-height: 28px; border-radius: 999px; color: white;
            background-image: linear-gradient(135deg, #7c5cff, #22a6f1); }
     .send { color: white; background-image: linear-gradient(135deg, #7c5cff, #22a6f1); }
@@ -185,6 +204,7 @@ def build(extra: list[str]):
             self.child: subprocess.Popen | None = None
             self.ready = self.listening = self.closing = self.restart = False
             self.asked = 0
+            self.exchange = self.new_exchange()
 
             self.split = Adw.OverlaySplitView(min_sidebar_width=280, max_sidebar_width=320, sidebar_width_fraction=0.32)
             self.split.set_sidebar(self.build_sidebar())
@@ -340,14 +360,58 @@ def build(extra: list[str]):
             self.meter.set_value(min(spent / day_cap, 1.0) if day_cap else 0)
             self.count.set_label(f"· {self.asked} lệnh")
 
+        @staticmethod
+        def new_exchange(said: str = "") -> dict:
+            """What one request led to, kept in case it is voted on."""
+            return {"said": said, "reply": "", "results": [], "voting": False}
+
+        def votes(self):
+            """Thumbs under a reply. Words are written down only when pressed."""
+            exchange, box = self.exchange, Gtk.Box(spacing=2)
+            buttons = []
+
+            def vote(pressed, value: str) -> None:
+                row = {"t": time.strftime("%F %T"), "vote": value}
+                row |= {key: exchange[key] for key in ("said", "reply", "results")}
+                try:
+                    record(feedback, row)
+                except OSError as exc:
+                    self.add("error", f"không ghi được nhật ký: {exc}")
+                    return
+                pressed.add_css_class("chosen")
+                for button in buttons:
+                    button.set_sensitive(False)
+
+            for face, value, hint in (("👍", "up", "Đúng ý"), ("👎", "down", "Sai")):
+                button = Gtk.Button(label=face, tooltip_text=f"{hint} · lưu câu này và kết quả trên máy bạn")
+                button.add_css_class("flat")
+                button.add_css_class("vote")
+                button.connect("clicked", vote, value)
+                buttons.append(button)
+                box.append(button)
+            return box
+
         def add(self, kind: str, text: str) -> None:
+            if kind == "you":
+                self.exchange = self.new_exchange(text)
+            elif kind == "machine":
+                self.exchange["reply"] = f"{self.exchange['reply']} {text}".strip()
+            elif kind in ("done", "error", "warn"):
+                self.exchange["results"].append(text)
             if kind in ("you", "machine"):
                 mine = kind == "you"
                 said = label(text, "bubble", kind, xalign=0, selectable=True, max_width_chars=40)
                 when = label(time.strftime("%H:%M"), "caption", "dim-label", xalign=1 if mine else 0)
                 column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
                 column.append(said)
-                column.append(when)
+                if mine or self.exchange["voting"]:
+                    column.append(when)
+                else:
+                    self.exchange["voting"] = True
+                    under = Gtk.Box(spacing=8)
+                    under.append(when)
+                    under.append(self.votes())
+                    column.append(under)
                 row = Gtk.Box(spacing=8, halign=Gtk.Align.END if mine else Gtk.Align.START)
                 if not mine:
                     face = Gtk.CenterBox(valign=Gtk.Align.START)
@@ -357,15 +421,17 @@ def build(extra: list[str]):
                 row.append(column)
                 self.asked += mine
             else:
-                mark, tone = {"done": ("object-select", "ok"), "error": ("dialog-error", "bad")}.get(
-                    kind, ("dialog-information", "")
-                )
+                mark, tone = {
+                    "done": ("object-select", "ok"),
+                    "error": ("dialog-error", "bad"),
+                    "warn": ("dialog-warning", "warn"),
+                }.get(kind, ("dialog-information", ""))
                 row = Gtk.Box(spacing=6, halign=Gtk.Align.START, margin_start=36)
                 row.add_css_class("result")
                 if tone:
                     row.add_css_class(tone)
                 row.append(icon(mark, 14))
-                row.append(label(text.lstrip("✓✗○ "), "caption", xalign=0, max_width_chars=44))
+                row.append(label(text.lstrip("✓✗○⚠ "), "caption", xalign=0, max_width_chars=44))
             self.log.append(row)
             while len(list(self.log)) > 200:
                 self.log.remove(self.log.get_first_child())
@@ -412,6 +478,8 @@ def build(extra: list[str]):
                 if kind == "ready":
                     self.show_state("ready")
                 elif kind in ("listening", "thinking"):
+                    if kind == "listening":
+                        self.exchange = self.new_exchange()
                     self.show_state(kind)
                 elif kind == "cost":
                     self.show_spend()
@@ -419,7 +487,8 @@ def build(extra: list[str]):
                 elif kind == "stopped":
                     self.add("info", f"Đã dừng: {text}")
                 else:
-                    self.add(kind, text)
+                    for shown, piece in parts(text) if kind == "machine" else [(kind, text)]:
+                        self.add(shown, piece)
                     if self.ready and kind in ("machine", "done", "error") and not text.endswith("đang xem màn hình"):
                         self.show_state("ready")
             return False

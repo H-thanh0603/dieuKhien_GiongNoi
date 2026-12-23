@@ -471,10 +471,21 @@ impl Transcript {
             output(format!("🗣  bạn: {}", user.trim()));
         }
         let agent = std::mem::take(&mut self.agent);
-        if !agent.trim().is_empty() && agent.trim() != self.replied {
-            self.replied = agent.trim().to_string();
-            output(format!("🤖 freefall: {}", self.replied));
+        let said = agent.trim();
+        if !said.is_empty() && said != self.replied {
+            // The brain sends the turn so far: print only what is new in it.
+            let new = match said.strip_prefix(&self.replied) {
+                Some(rest) if !self.replied.is_empty() => rest.trim_start(),
+                _ => said,
+            };
+            output(format!("🤖 freefall: {new}"));
+            self.replied = said.to_string();
         }
+    }
+
+    /// A new request: its reply is new even if it reads like the last one.
+    fn next_request(&mut self) {
+        self.replied.clear();
     }
 }
 
@@ -560,6 +571,9 @@ pub fn run<T: Transport>(c: &mut Client<T>, a: &Args, output: &mut dyn FnMut(Str
             listening = !listening;
             active = Instant::now();
             words.flush(&mut show);
+            if listening {
+                words.next_request();
+            }
             show(if listening {
                 "🎤 đang nghe…".into()
             } else {
@@ -594,6 +608,7 @@ pub fn run<T: Transport>(c: &mut Client<T>, a: &Args, output: &mut dyn FnMut(Str
                 }
                 active = Instant::now();
                 words.flush(&mut show);
+                words.next_request();
                 show(format!("⌨  bạn: {line}"));
                 c.send_text(&line)?;
             }
@@ -684,6 +699,29 @@ pub fn run<T: Transport>(c: &mut Client<T>, a: &Args, output: &mut dyn FnMut(Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_growing_reply_is_printed_once_and_a_repeated_one_again() {
+        let mut words = Transcript::default();
+        let mut lines = Vec::new();
+        let mut say = |words: &mut Transcript, text: &str| {
+            words.agent = text.into();
+            words.flush(&mut |line| lines.push(line));
+        };
+        say(&mut words, "⚡ cuộn xuống ");
+        say(&mut words, "⚡ cuộn xuống ");
+        say(&mut words, "⚡ cuộn xuống ⚠ màn hình không đổi ");
+        words.next_request();
+        say(&mut words, "⚡ cuộn xuống ");
+        assert_eq!(
+            lines,
+            [
+                "🤖 freefall: ⚡ cuộn xuống",
+                "🤖 freefall: ⚠ màn hình không đổi",
+                "🤖 freefall: ⚡ cuộn xuống",
+            ]
+        );
+    }
 
     fn wav(rate: u32, data: &[u8]) -> Vec<u8> {
         let mut w = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();

@@ -250,6 +250,51 @@ def diff_box(
     return frac, full
 
 
+SEEN_S = 2.5  # how long the screen gets to react before "nothing changed"
+
+
+def screen_changed(before: bytes, after: bytes) -> bool:
+    """Whether anything moved between two screenshots, leaving out the top bar
+    and the notification banner under it (Freefall's own words appear there)."""
+    if before == after:
+        return False
+    with Image.open(BytesIO(before)) as one, Image.open(BytesIO(after)) as two:
+        if one.size != two.size:
+            return True
+        w = 480  # fine enough for a small icon to count
+        h = max(1, round(one.height * w / one.width))
+        moved = ImageChops.difference(one.convert("L").resize((w, h)), two.convert("L").resize((w, h)))
+    moved = moved.point(lambda v: 255 if v > 24 else 0)
+    moved.paste(0, (0, 0, w, round(h * 0.04)))
+    moved.paste(0, (round(w * 0.3), 0, round(w * 0.7), round(h * 0.2)))
+    return moved.histogram()[255] >= 6
+
+
+def _before_acting(agent: Any) -> Frame | None:
+    """The screen to compare with afterwards. Only for push-to-talk really
+    acting: a live model looks at the screen itself."""
+    if not getattr(getattr(agent, "backend", None), "hears_utterances", False) or agent.s.mode != "drive":
+        return None
+    ring = getattr(agent.s, "ring", None)
+    return ring.newest() if ring is not None else None
+
+
+async def _moved(ring: Any, before: Frame) -> bool:
+    """A key press or a click proves nothing by itself: look for any change."""
+    end = time.monotonic() + SEEN_S
+    while True:
+        now = ring.newest()
+        if now is not None and now.seq > before.seq:
+            try:
+                if await asyncio.to_thread(screen_changed, before.jpeg, now.jpeg):
+                    return True
+            except OSError:
+                return True  # an unreadable frame proves nothing either way
+        if time.monotonic() >= end:
+            return False
+        await asyncio.sleep(0.15)
+
+
 # Outcome words that mean the line did not run. They also appear inside text
 # the user asked to type, so only the outcome is inspected, never the command.
 _ACT_FAIL = ("denied", "error", "skipped", "busy", "refused")
@@ -734,6 +779,7 @@ class LiveAgent:
             if window and here and self.s.mode == "drive":
                 if why := await asyncio.to_thread(desktop.aim, window):
                     return {"ok": False, "done": done, "error": why}
+            before = _before_acting(self)
             for line in lines[:12]:
                 resolved, err = await self._resolve_line(line.strip())
                 if err:
@@ -746,6 +792,8 @@ class LiveAgent:
                     return {"ok": False, "done": done, "error": status}
             if set(toggle) <= TOGGLES:
                 self.toggled = (asked, toggle, self.s.clock.now())
+            if before is not None and not await _moved(self.s.ring, before):
+                return {"ok": True, "done": done, "unchanged": True}
         return {"ok": True, "done": done}
 
     async def tool_page(self, op: str = "look", n: int = -1) -> dict:
@@ -768,8 +816,11 @@ class LiveAgent:
                 return {"ok": False, "error": "có thể không hoàn tác được, bạn tự bấm nhé"}
             if self.s.mode != "drive":
                 return {"ok": False, "error": "chế độ thử: không bấm"}
+            before = _before_acting(self)
             result = await asyncio.to_thread(webpage.click, seen, n)
             self.last_act_t = self.s.clock.now()
+            if before is not None and result.get("ok") and not await _moved(self.s.ring, before):
+                result = {**result, "unchanged": True}
             return result
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:

@@ -63,6 +63,11 @@ gõ `freefall-app`).
 - Công tắc **Chạy thử**: chỉ cho biết sẽ làm gì, không bấm thật (đổi lúc đang bật
   thì phiên khởi động lại).
 - Góc dưới: chi phí ước tính hôm nay so với giới hạn ngày.
+- **👍 / 👎** dưới mỗi câu trả lời: ghi câu đó và kết quả vào
+  `~/.local/state/freefall-live/feedback.jsonl`, để biết lệnh nào hay sai.
+- **⚠ màn hình không đổi**: phím hay cú click đã gửi nhưng sau đó không thấy gì
+  thay đổi. Máy chỉ bắt được khi màn hình đứng yên, nên lúc video đang chạy thì
+  không có cảnh báo này; không có cảnh báo cũng chưa chắc lệnh đã đúng.
 
 Cần thêm: `sudo apt install python3-gi gir1.2-adw-1`.
 
@@ -126,6 +131,8 @@ vào cửa sổ đang đứng.
   `FREEFALL_LIVE_MAX_USD_DAY` (mỗi ngày, mặc định 3). Đây là ước tính trên máy,
   nên đặt thêm giới hạn trong trang quản lý của Google.
 - Nhật ký ở `~/.local/state/freefall-live/`, chỉ bạn đọc được, **có lời bạn nói**.
+  Trong đó `ptt.jsonl` ghi mỗi lệnh một dòng (lệnh nào được chọn, kết quả ra sao,
+  không có lời nói); `feedback.jsonl` chỉ ghi khi bạn bấm 👍 hay 👎.
 - Nút gửi, xóa, thanh toán, đăng nhập trên trang web không được bấm hộ.
 
 ## 9. Đo trên giọng của bạn

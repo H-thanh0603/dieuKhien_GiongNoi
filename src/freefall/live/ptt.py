@@ -249,6 +249,7 @@ class PttBackend:
         self.requests: asyncio.Queue[tuple[str, Any]] = asyncio.Queue(maxsize=3)
         self.waiting: dict[str, asyncio.Future] = {}
         self.calls = 0
+        self.row: dict | None = None  # this request, for the journal
         self.worker: asyncio.Task | None = None
 
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
@@ -305,12 +306,16 @@ class PttBackend:
     async def _work(self) -> None:
         while True:
             kind, (data, seconds) = await self.requests.get()
+            self.row = None
             try:
                 await self._handle(kind, data, seconds)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 self._show(f"lỗi: {type(exc).__name__}: {exc}"[:200])
+                if self.row is not None:
+                    self.row["outcome"] = "error"
+            self._write_row()
             self.out.put_nowait(LiveEvent("turn_complete"))
 
     async def _handle(self, kind: str, data: Any, seconds: float) -> None:
@@ -323,6 +328,7 @@ class PttBackend:
                 self._show(f"(tai tại máy lỗi: {exc})"[:160])
             if words in FILLERS:
                 self._log(seconds, NOT_A_COMMAND, 0, time.monotonic() - started, "none")
+                self.row["outcome"] = "ignored"
                 self._show("(không nghe thấy lệnh)")
                 return
             if words:
@@ -344,6 +350,7 @@ class PttBackend:
             route = "command"
         self._log(seconds, choice, confidence, took, route)
         if route == "none":
+            self.row["outcome"] = "ignored"
             self._show("(không phải lệnh, bỏ qua)")
         elif route == "command":
             self._show(f"⚡ {command.say}")
@@ -403,9 +410,19 @@ class PttBackend:
         self.waiting[call_id] = done = asyncio.get_running_loop().create_future()
         self.out.put_nowait(LiveEvent("tool_call", call_id=call_id, name=name, args=args))
         try:
-            return await asyncio.wait_for(done, 90)
+            result = await asyncio.wait_for(done, 90)
         finally:
             self.waiting.pop(call_id, None)
+        if name in ("act", "open", "draw") or (name == "page" and args.get("op") == "click"):
+            result = dict(result)
+            # Ours to say: a model told "nothing changed" presses the toggle again.
+            unchanged = result.pop("unchanged", False)
+            outcome = "failed" if not result.get("ok", True) else "unchanged" if unchanged else "ok"
+            if self.row is not None:
+                self.row["outcome"] = outcome
+            if unchanged:
+                self._show("⚠ màn hình không đổi, có thể lệnh chưa có tác dụng")
+        return result
 
     async def _helper(self, kind: str, data: Any, words: str = "") -> None:
         parts = self._screen()
@@ -490,16 +507,22 @@ class PttBackend:
         return candidates[0].get("content") or {"role": "model", "parts": []}
 
     def _log(self, seconds: float, choice: str, confidence: float, took: float, route: str) -> None:
-        """One line per request, to judge it later. No audio, no words."""
-        state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "freefall-live"
-        row = {
+        """Start this request's line of the journal: no audio, no words."""
+        self.row = {
             "t": time.strftime("%F %T"),
             "audio_s": round(seconds, 1),
             "choice": choice,
             "confidence": round(confidence, 2),
             "decision_s": round(took, 2),
             "route": route,
+            "outcome": "answered",  # until something is done
         }
+
+    def _write_row(self) -> None:
+        row, self.row = self.row, None
+        if row is None:
+            return
+        state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "freefall-live"
         with suppress(OSError):
             state.mkdir(parents=True, exist_ok=True)
             with open(state / "ptt.jsonl", "a") as f:

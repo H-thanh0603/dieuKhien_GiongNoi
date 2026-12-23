@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Đọc 20 câu để đo bằng giọng của bạn. Không click, không gõ gì. Giọng được gửi lên Google.
+set -euo pipefail
+HERE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+REPO="${FREEFALL_REPO:-$(cd "$HERE/../.." && pwd)}"
+. "$HERE/gemini-key.sh"
+export GEMINI_API_KEY="${GEMINI_API_KEY:-}"
+export FREEFALL_PTT_COMMANDS="${FREEFALL_PTT_COMMANDS:-$HOME/.config/freefall/commands.json}"
+export FREEFALL_PTT_HOTWORDS="${FREEFALL_PTT_HOTWORDS:-$HOME/.config/freefall/hotwords.txt}"
+umask 077
+mkdir -p "$HOME/.local/state/freefall-live"
+"$REPO/.venv/bin/python" -u -m freefall.live.measure "$@" | tee "$HOME/.local/state/freefall-live/ptt-test.txt"

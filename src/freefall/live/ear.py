@@ -3,7 +3,7 @@
 Gipformer 1.5 (g-group-ai-lab, CC BY-NC 4.0: not for commercial use) through
 sherpa-onnx. Optional: without it, push-to-talk sends the audio alone.
 
-    uv pip install sherpa-onnx==2.0.4
+    uv pip install -e '.[live-linux]'
     python -m freefall.live.ear        # the model, about 71 MB, checked by hash
 
 Words worth listening for can be added, one per line, in the file that

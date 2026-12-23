@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Bấm để nói: giữ Ctrl+Alt+Space rồi nói (hoặc bấm một lần, nói xong thì ngừng).
+# Lệnh quen do Gemini Decision 2 chọn; lệnh khác giao cho Flash-Lite xem màn hình.
+# Chỉ gửi lên Google những gì bạn nói lúc bấm phím. Dừng hẳn: Super+Esc.
+# Thêm lệnh riêng: ~/.config/freefall/commands.json
+export FREEFALL_PTT_COMMANDS="${FREEFALL_PTT_COMMANDS:-$HOME/.config/freefall/commands.json}"
+# Từ cần nghe thêm cho tai tại máy (Gipformer), mỗi dòng một từ.
+export FREEFALL_PTT_HOTWORDS="${FREEFALL_PTT_HOTWORDS:-$HOME/.config/freefall/hotwords.txt}"
+exec "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/freefall-live" --ptt --live-provider ptt:gemini-decision-2 --idle 0 --seconds 3600 "$@"

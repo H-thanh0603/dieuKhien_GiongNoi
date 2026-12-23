@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# freefall-live: Live mode trên Linux. Nghe mic và nhìn màn hình liên tục qua
+# Gemini Live, click/gõ thật. Giọng nói và màn hình được gửi lên Google.
+#   freefall-live                  chạy thật (tối đa 15 phút, tự dừng sau 2 phút im lặng)
+#   freefall-live --mode dry-run   chỉ lên kế hoạch, không click/gõ
+#   freefall-live --seconds 300 --idle 60
+# Dừng: phím tắt dừng (mặc định Super+Esc) hoặc Ctrl+C.
+set -euo pipefail
+HERE="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+REPO="${FREEFALL_REPO:-$(cd "$HERE/../.." && pwd)}"
+CLIENT="${FREEFALL_LIVE_CLIENT:-$HOME/.local/lib/freefall-live/freefall-linux}"
+PORT="${FREEFALL_LIVE_PORT:-8766}"
+# Log từng phiên được giữ lại (10 phiên gần nhất). Có lời bạn nói, nên chỉ bạn đọc được.
+umask 077
+LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/freefall-live/logs"
+mkdir -p "$LOG_DIR"
+STAMP="$(date +%Y%m%d-%H%M%S)-$$"
+LOG="$LOG_DIR/$STAMP-brain.log"
+
+. "$HERE/gemini-key.sh"
+[ -n "${GEMINI_API_KEY:-}" ] || { echo "Thiếu GEMINI_API_KEY. Xem HUONG-DAN-LINUX.md, mục API key." >&2; exit 1; }
+export GEMINI_API_KEY
+# Mọi thứ đi tới Google: không dùng provider trong ~/.config/freefall/env.sh.
+export FREEFALL_PROVIDER="${FREEFALL_PROVIDER:-gemini:gemini-3.1-flash-lite}"
+export FREEFALL_DECIDER="${FREEFALL_DECIDER:-local}"
+# Kiểm soát chi phí: giới hạn lịch sử phiên, in token và tiền ước tính.
+# Model định vị chỗ cần click. Bản computer-use hay trả lời bằng chữ và bị bỏ qua.
+export FREEFALL_GROUNDER="${FREEFALL_GROUNDER:-gemini:gemini-3.1-flash-lite}"
+export FREEFALL_LIVE_CONTEXT_TOKENS="${FREEFALL_LIVE_CONTEXT_TOKENS:-8000}"
+export FREEFALL_LIVE_USAGE="${FREEFALL_LIVE_USAGE:-1}"
+export FREEFALL_LIVE_LANGUAGE="${FREEFALL_LIVE_LANGUAGE:-Vietnamese}"
+export FREEFALL_LIVE_LANGUAGE_CODE="${FREEFALL_LIVE_LANGUAGE_CODE:-vi-VN,en-US}"
+export FREEFALL_LIVE_OPEN="${FREEFALL_LIVE_OPEN:-1}"
+# Chờ bạn ngừng lâu hơn rồi mới coi là nói xong; nhìn màn hình rõ hơn (cùng số token).
+export FREEFALL_LIVE_SILENCE_MS="${FREEFALL_LIVE_SILENCE_MS:-800}"
+export FREEFALL_LIVE_MEDIA_RESOLUTION="${FREEFALL_LIVE_MEDIA_RESOLUTION:-MEDIA_RESOLUTION_MEDIUM}"
+# Tiết kiệm: không gửi đoạn im lặng; khi bạn không nói thì gửi ảnh màn hình thưa hơn.
+export FREEFALL_LIVE_GATE="${FREEFALL_LIVE_GATE:-1}"
+export FREEFALL_LIVE_IDLE_FRAME_S="${FREEFALL_LIVE_IDLE_FRAME_S:-10}"
+# Ghi chú riêng (từ bạn hay dùng), được gửi kèm lời dặn cho model.
+export FREEFALL_LIVE_NOTES="${FREEFALL_LIVE_NOTES:-$HOME/.config/freefall/live-notes.md}"
+# Một model chính (gemini-4-live) làm trọn mọi việc, không giao cho model lập kế hoạch khác.
+export FREEFALL_LIVE_DELEGATE="${FREEFALL_LIVE_DELEGATE:-0}"
+# Giới hạn chi phí ước tính (USD): mỗi phiên và mỗi ngày. 0 = không giới hạn.
+export FREEFALL_LIVE_MAX_USD="${FREEFALL_LIVE_MAX_USD:-1}"
+export FREEFALL_LIVE_MAX_USD_DAY="${FREEFALL_LIVE_MAX_USD_DAY:-3}"
+# Giọng đọc của live mode (vd Kore, Aoede). Trống = giọng mặc định.
+export FREEFALL_LIVE_VOICE="${FREEFALL_LIVE_VOICE:-}"
+export FREEFALL_STALE_GRACE_S="${FREEFALL_STALE_GRACE_S:-1.5}"
+export FREEFALL_STALE_MAX_AGE_S="${FREEFALL_STALE_MAX_AGE_S:-30}"
+
+if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then
+  echo "Cổng $PORT đang bận (một freefall-live khác?). Đặt FREEFALL_LIVE_PORT=..." >&2
+  exit 1
+fi
+[ -x "$CLIENT" ] && [ -x "$REPO/.venv/bin/freefall" ] || { echo "Chưa cài xong: chạy $HERE/install.sh" >&2; exit 1; }
+"$REPO/.venv/bin/freefall" serve --host 127.0.0.1 --port "$PORT" \
+  > >(tee "$LOG" | grep --line-buffered -E '\[live\]|Live startup failed') 2>&1 &
+BRAIN=$!
+trap 'kill "$BRAIN" 2>/dev/null || true' EXIT INT TERM
+for _ in $(seq 100); do
+  (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && break
+  kill -0 "$BRAIN" 2>/dev/null || { echo "Não không khởi động được, xem $LOG" >&2; exit 1; }
+  sleep 0.1
+done
+# Bản ghi những gì hiện trong terminal (kể cả lời nói đã nghe được), chỉ bạn đọc được.
+CLIENT_LOG="$LOG_DIR/$STAMP-client.log"
+ln -sfn "$LOG" "$LOG_DIR/latest-brain.log"
+ln -sfn "$CLIENT_LOG" "$LOG_DIR/latest-client.log"
+find "$LOG_DIR" -maxdepth 1 -type f -name '*.log' | sort -r | tail -n +21 | xargs -r rm -f --
+echo "$(date '+%F %T') freefall-live $*" > "$CLIENT_LOG"
+"$CLIENT" --brain "ws://127.0.0.1:$PORT/v1/session" \
+  --live --mode drive --drive-consent --dialog-confirm "$@" 2>&1 | tee -i -a "$CLIENT_LOG"

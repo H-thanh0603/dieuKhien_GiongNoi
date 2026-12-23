@@ -37,12 +37,15 @@ mkdir -p ~/.config/freefall
 ```bash
 git clone -b linux-live-mode https://github.com/H-thanh0603/dieuKhien_GiongNoi.git
 cd dieuKhien_GiongNoi
-scripts/linux-live/install.sh --ear --chrome
+scripts/linux-live/install.sh --ear --chrome --web
+npm install -g agent-desktop@1.4.1
 ```
 
 - `--ear`: tải model nghe tiếng Việt chạy tại máy (Gipformer, 71 MB). Nên có.
   Model này [chỉ được dùng phi thương mại](https://huggingface.co/g-group-ai-lab/gipformer1.5-68M-rnnt).
 - `--chrome`: chuẩn bị phần nối với tiện ích Chrome (xem mục 6).
+- `--web`: việc nhiều bước trên web (browser-use, khoảng 260 MB, cần Google Chrome).
+- `agent-desktop`: bấm theo tên trong ứng dụng (mục 6).
 
 Lệnh được đặt trong `~/.local/bin`, trỏ về thư mục repo: đừng xóa hay dời thư
 mục này sau khi cài.
@@ -90,7 +93,26 @@ Lần đầu GNOME sẽ hỏi quyền chia sẻ màn hình, điều khiển máy
   hình, tắt tiếng, tua tới, tua lại.
 - Trình duyệt: mở tab mới, đóng tab, mở lại tab, quay lại, tải lại, cuộn.
 - Mở: YouTube, Gmail, Telegram, Chrome, Cài đặt, chess.com, chat.com.
-- Việc khác (tìm kiếm, gõ chữ, nhiều bước): một model nhỏ xem màn hình rồi làm.
+- Việc khác (tìm kiếm, gõ chữ): một model nhỏ xem màn hình rồi làm.
+- Việc nhiều bước trên web ("tìm trên YouTube bài của Trúc Nhân rồi bật lên"):
+  xem dưới đây.
+
+### Việc nhiều bước trên web
+
+Cần `install.sh --web`. [browser-use](https://github.com/browser-use/browser-use)
+làm trong **một Chrome riêng** của Freefall (hồ sơ ở
+`~/.local/share/freefall-live/web-profile`), không đăng nhập tài khoản của bạn,
+và cửa sổ vẫn mở sau khi xong. Từng bước hiện ra với dấu 🌐. Nói "dừng việc trên
+web" để dừng. Mỗi việc ngắn tốn khoảng $0,01–0,02 và mất chừng một phút.
+
+- Nó tự dừng nếu sắp bấm nút gửi, xóa, thanh toán, đăng nhập, hoặc gõ vào ô mật
+  khẩu. Đây là chặn theo chữ trên nút, không phải bảo đảm tuyệt đối.
+- Muốn nó dùng tài khoản nào thì tự đăng nhập tài khoản đó trong Chrome riêng.
+  Lúc đó trang web độc hại có thể dụ nó làm việc bạn không muốn, nên đừng đăng
+  nhập tài khoản quan trọng.
+- Cố định ở browser-use 0.9: từ bản 1.0, model tự viết mã Python chạy trên máy,
+  nên một trang web có thể khiến mã lạ chạy trên máy bạn.
+- Đổi model bằng `FREEFALL_WEB_MODEL` (mặc định `gemini-3.5-flash-lite`).
 
 ### Thêm lệnh riêng
 
@@ -110,11 +132,21 @@ Lần đầu GNOME sẽ hỏi quyền chia sẻ màn hình, điều khiển máy
 Tên riêng hay bị nghe sai thì thêm vào `~/.config/freefall/hotwords.txt`, mỗi
 dòng một từ.
 
-## 6. Bấm theo tên trên trang web (Chrome)
+## 6. Bấm theo tên
+
+### Trên trang web (Chrome)
 
 Sau khi chạy `install.sh --chrome`: mở `chrome://extensions`, bật **Developer
 mode**, chọn **Load unpacked**, chọn thư mục `clients/chrome`. Rồi nói "bấm vào
 Đăng ký", "mở video ...". Chi tiết ở [clients/chrome/README.md](clients/chrome/README.md).
+
+### Trong ứng dụng khác
+
+Có [agent-desktop](https://github.com/vercel-labs/agent-desktop) thì nói "bấm vào
+..." khi đang ở ứng dụng đó: nút, công tắc, mục menu, tab. Dòng trong danh sách
+và tên file thì không bấm được kiểu này, model sẽ nhìn màn hình để làm. Ứng dụng
+Electron thường không cho đọc nút. Tên các mục trong cửa sổ được gửi lên Google
+để chọn. Tắt bằng `FREEFALL_PTT_APPS=0`.
 
 ## 7. Tự chuyển sang cửa sổ vừa mở
 
@@ -147,7 +179,7 @@ freefall-ptt-test
 
 - Nghe từ tiếng Anh chen vào còn hay sai, nhất là mic Bluetooth.
 - Không nhớ câu trước, nên "mở bài đó" không hiểu.
-- Việc nhiều bước và click bằng ảnh màn hình còn yếu.
+- Click bằng ảnh màn hình còn yếu.
 - Lệnh video chỉ dành cho YouTube, và YouTube phải là tab đang hiện.
 
 ## Gỡ

@@ -316,6 +316,21 @@ def bring_up(steps: dict, wait_s: float = 6.0, settle_s: float = 2.5) -> bool | 
     return False
 
 
+TERMINALS = {"ptyxis", "gnome-terminal-server", "kgx", "konsole", "xterm", "alacritty", "kitty", "tilix"}
+
+
+def _browser() -> str:
+    default = default_browser()
+    return next((a[2][0] for a in apps() if a[0] == default), "web browser")
+
+
+def web_or_terminal(window: dict) -> bool:
+    """Whether "click X" said over this window means the web page: it is the
+    browser, or a terminal (where the request was typed)."""
+    programs = _programs({"app": _browser(), "launch": None})
+    return _is_app(window, _browser(), programs) or _program(window.get("pid") or 0) in TERMINALS
+
+
 def aim(target: str) -> str | None:
     """Put the window a shortcut is meant for in front, so it is not typed into
     whatever happens to have the focus. `youtube`: a browser window showing
@@ -327,8 +342,7 @@ def aim(target: str) -> str | None:
     found = windows()
     if found is None:
         return None
-    default = default_browser()
-    app = next((a[2][0] for a in apps() if a[0] == default), "web browser")
+    app = _browser()
     programs = _programs({"app": app, "launch": None})
     suitable = [w for w in found if _is_app(w, app, programs)]
     if target == "youtube":

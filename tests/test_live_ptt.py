@@ -44,6 +44,9 @@ def run(api, monkeypatch, tmp_path, results=None, audio=RATE * 2, ear=None, hear
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))  # never the user's own Chrome
     monkeypatch.delenv("FREEFALL_PTT_COMMANDS", raising=False)
     monkeypatch.setattr(ptt, "SETTLE_S", 0)
+    # Never what happens to be installed here.
+    monkeypatch.setattr(ptt.appclick, "available", lambda: False)
+    monkeypatch.setattr(ptt.web_task, "available", lambda: False)
 
     async def main():
         backend = ptt.PttBackend(api_key=None, api=api, ear=ear)

@@ -3,14 +3,16 @@
 #   scripts/linux-live/install.sh            brain + client + lệnh
 #   scripts/linux-live/install.sh --ear      thêm model nghe tiếng Việt tại máy (71 MB)
 #   scripts/linux-live/install.sh --chrome   thêm phần nối với tiện ích Chrome
+#   scripts/linux-live/install.sh --web      thêm việc nhiều bước trên web (browser-use, ~260 MB)
 set -euo pipefail
 here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 repo="$(cd "$here/../.." && pwd)"
-ear=0 chrome=0
+ear=0 chrome=0 web=0
 for arg in "$@"; do
   case "$arg" in
     --ear) ear=1 ;;
     --chrome) chrome=1 ;;
+    --web) web=1 ;;
     *) echo "Không hiểu: $arg" >&2; exit 2 ;;
   esac
 done
@@ -69,5 +71,16 @@ fi
 
 [ "$ear" = 1 ] && "$repo/.venv/bin/python" -m freefall.live.ear
 [ "$chrome" = 1 ] && "$repo/.venv/bin/python" -I "$repo/src/freefall/live/page.py" install
+
+if [ "$web" = 1 ]; then
+  echo "== Việc nhiều bước trên web"
+  venv="${XDG_DATA_HOME:-$HOME/.local/share}/freefall-live/browser-use"
+  [ -x "$venv/bin/python" ] || uv venv --python 3.13 "$venv"
+  # Giữ ở 0.9: từ 1.0 model tự viết Python chạy trên máy (xem src/freefall/live/web_task.py).
+  uv pip install --quiet --python "$venv/bin/python" browser-use==0.9.7 pydantic-settings==2.16.4
+  command -v google-chrome >/dev/null 2>&1 || echo "Cần Google Chrome (hoặc đặt FREEFALL_WEB_CHROME)."
+fi
+command -v agent-desktop >/dev/null 2>&1 ||
+  echo "Muốn bấm theo tên trong ứng dụng: npm install -g agent-desktop@1.4.1"
 
 echo "Xong. Mở ứng dụng \"Freefall giọng nói\", hoặc chạy freefall-ptt trong terminal."

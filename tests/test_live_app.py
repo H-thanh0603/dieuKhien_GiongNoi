@@ -62,7 +62,7 @@ def test_every_tile_is_a_built_in_command():
     said = [c.say for c in COMMANDS] + ["tìm trên trang"]
     for _, tiles in _app().GROUPS:
         for label, _, phrase in tiles:
-            if phrase != "bấm vào ":
+            if not phrase.endswith(" "):  # the rest is typed by the user
                 assert any(phrase in say for say in said), label
 
 

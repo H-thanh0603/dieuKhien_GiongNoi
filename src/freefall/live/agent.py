@@ -33,7 +33,7 @@ from ..decide.base import Question
 from ..decide.local import risky
 from ..platforms import resolve_platform
 from ..types import Frame, Message, ToolSpec
-from . import desktop
+from . import appclick, desktop, web_task
 from . import page as webpage
 from .gate import SpeechGate
 from .limit import Spend
@@ -293,6 +293,14 @@ async def _moved(ring: Any, before: Frame) -> bool:
         if time.monotonic() >= end:
             return False
         await asyncio.sleep(0.15)
+
+
+def _app_in_front() -> bool:
+    """The window the user is at is an app of its own, readable for clicking."""
+    if not appclick.available():
+        return False
+    front = next((w for w in desktop.windows() or [] if w.get("focused")), None)
+    return front is not None and not desktop.web_or_terminal(front)
 
 
 # Outcome words that mean the line did not run. They also appear inside text
@@ -660,6 +668,7 @@ class LiveAgent:
             "draw": self.tool_draw,
             "open": self.tool_open,
             "page": self.tool_page,  # push-to-talk only; not offered to any model
+            "web_task": self.tool_web_task,  # push-to-talk only
         }.get(ev.name)
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
@@ -797,16 +806,22 @@ class LiveAgent:
         return {"ok": True, "done": done}
 
     async def tool_page(self, op: str = "look", n: int = -1) -> dict:
-        """The web page in front, through the Chrome extension (page.py): what
-        can be clicked, then a click on one of those."""
+        """What can be clicked in the window in front, then a click on one of
+        those: the web page through the Chrome extension (page.py), another
+        app through its accessibility tree (appclick.py)."""
         if getattr(self.s, "target_app", None):
             return {"ok": False, "error": "not while only one app is shared"}
         async with self.act_lock:
             if op == "look":
                 here = desktop.enabled(resolve_platform(getattr(self.s, "platform", None)))
-                if here and self.s.mode == "drive" and (why := await asyncio.to_thread(desktop.aim, "browser")):
-                    return {"ok": False, "error": why}
-                self.page_seen = await asyncio.to_thread(webpage.look)
+                app = here and await asyncio.to_thread(_app_in_front)
+                if app:
+                    self.page_seen = await asyncio.to_thread(appclick.look)
+                else:
+                    if here and self.s.mode == "drive" and (why := await asyncio.to_thread(desktop.aim, "browser")):
+                        return {"ok": False, "error": why}
+                    self.page_seen = await asyncio.to_thread(webpage.look)
+                self.page_from = appclick if app else webpage
                 return {k: self.page_seen[k] for k in ("ok", "elements", "error") if k in self.page_seen}
             seen = getattr(self, "page_seen", None) or {}
             label = next((e["label"] for e in seen.get("elements") or [] if e.get("n") == n), None)
@@ -817,11 +832,65 @@ class LiveAgent:
             if self.s.mode != "drive":
                 return {"ok": False, "error": "chế độ thử: không bấm"}
             before = _before_acting(self)
-            result = await asyncio.to_thread(webpage.click, seen, n)
+            result = await asyncio.to_thread(getattr(self, "page_from", webpage).click, seen, n)
             self.last_act_t = self.s.clock.now()
             if before is not None and result.get("ok") and not await _moved(self.s.ring, before):
                 result = {**result, "unchanged": True}
             return result
+
+    async def tool_web_task(self, task: str = "", stop: bool = False) -> dict:
+        """Start (or stop) a job on a website in Freefall's own browser. It runs
+        beside the session and reports as it goes."""
+        job = getattr(self, "web_job", None)
+        running = job is not None and not job.done()
+        if stop:
+            if not running:
+                return {"ok": False, "error": "không có việc web nào đang chạy"}
+            job.cancel()
+            await self.s.emit("say", text="🌐 đã dừng việc trên web")
+            return {"ok": True}
+        refused = (
+            "chế độ thử: không làm"
+            if self.s.mode != "drive"
+            else "chưa cài: scripts/linux-live/install.sh --web"
+            if not web_task.available()
+            else "đang làm việc web khác (nói “dừng việc trên web”)"
+            if running
+            else self.spend.over_day() or ("thiếu việc cần làm" if not task.strip() else None)
+        )
+        if refused:
+            return {"ok": False, "error": refused}
+        self.web_job = asyncio.create_task(self._web(task.strip()))
+        self.tasks.add(self.web_job)  # stopping the session stops it too
+        self.web_job.add_done_callback(self.tasks.discard)
+        return {"ok": True, "started": True, "note": "it runs by itself and reports to the user; do not call again"}
+
+    async def _web(self, task: str) -> None:
+        async def tell(text: str) -> None:
+            await self.s.emit("say", text=f"🌐 {text}"[:300])
+
+        await tell(f"bắt đầu: {task}")
+        try:
+            async for event in web_task.run(task):
+                if step := event.get("step"):
+                    await tell(step)
+                elif why := event.get("blocked"):
+                    await tell(f"dừng lại, không tự {why}: bạn tự làm bước này")
+                elif error := event.get("error"):
+                    await tell(f"✗ {error}")
+                elif "done" in event:
+                    await tell(("✓ " if event.get("ok") else "✗ chưa xong. ") + str(event.get("done") or ""))
+                    self._charge_web(event)
+        except OSError as exc:
+            await tell(f"✗ {exc}")
+
+    def _charge_web(self, used: dict) -> None:
+        price = PRICES.get(web_task.model())
+        if price is None or not hasattr(self.backend, "dollars"):
+            return
+        spent = used.get("in_tokens", 0) * price["in_image"] + used.get("out_tokens", 0) * price["out_text"]
+        self.backend.dollars += spent / 1e6
+        self._charge()
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
         """Draw lines only (draw.py), through the same path as act: the brain's

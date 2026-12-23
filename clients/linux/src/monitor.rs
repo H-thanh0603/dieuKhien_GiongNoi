@@ -51,6 +51,9 @@ pub fn is_xtest_device(name: &str) -> bool {
 /// Shortcut id bound through the GlobalShortcuts portal.
 pub const STOP_SHORTCUT_ID: &str = "freefall-stop";
 pub const STOP_SHORTCUT_TRIGGER: &str = "LOGO+Escape";
+/// Push-to-talk (live mode with --ptt).
+pub const TALK_SHORTCUT_ID: &str = "freefall-talk";
+pub const TALK_SHORTCUT_TRIGGER: &str = "CTRL+ALT+space";
 
 /// What the OS side sends to the session.
 #[derive(Debug, Clone, PartialEq)]

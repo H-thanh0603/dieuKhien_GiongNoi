@@ -77,6 +77,7 @@ def _agent(mode, seen, monkeypatch, answers):
 
     monkeypatch.setenv("FREEFALL_LIVE_OPEN", "1")
     monkeypatch.setattr(desktop, "close_overview", lambda: None)
+    monkeypatch.setattr(desktop, "bring_up", lambda steps: None)  # no window list: the dock and the screen
     monkeypatch.setattr(desktop, "start", lambda argv: seen.append(argv[0]))
     steps = {"start": None, "key": "cmd+1", "what": "Chrome", "launch": ["gio", "launch"], "app": "Chrome"}
     monkeypatch.setattr(desktop, "plan", lambda name: steps)
@@ -107,6 +108,93 @@ def test_opened_is_only_said_once_the_screen_shows_it(monkeypatch):
 
     result, seen = run("dry-run", [])
     assert not result["ok"] and "KHÔNG mở" in seen[0] and len(seen) == 1
+
+
+def _screen(monkeypatch, *states):
+    """Windows as they are listed one call after another; the last repeats."""
+    states, raised, started = list(states), [], []
+    monkeypatch.setattr(desktop, "windows", lambda: states.pop(0) if len(states) > 1 else states[0])
+    monkeypatch.setattr(desktop, "activate", lambda i: raised.append(i) or True)
+    monkeypatch.setattr(desktop, "start", lambda argv: started.append(argv[-1]))
+    monkeypatch.setattr(desktop, "_program", lambda pid: {7: "chrome", 8: "ptyxis", 9: "telegram"}.get(pid, ""))
+    monkeypatch.setattr(desktop.time, "sleep", lambda s: None)
+    return raised, started
+
+
+def _win(id, title, pid):
+    return {"id": id, "title": title, "pid": pid, "stacking": id}
+
+
+def _page(url):
+    return {"start": ["gio", "open", url], "key": None, "what": url, "launch": None, "app": "Google Chrome"}
+
+
+def test_the_window_that_got_the_page_is_raised(monkeypatch):
+    term = _win(1, "chess chat — claude", 8)
+    old = [_win(2, "Docs - Google Chrome", 7), _win(3, "Mail - Google Chrome", 7), term]
+    new = [_win(2, "Chess.com - Play Chess - Google Chrome", 7), _win(3, "Mail - Google Chrome", 7), term]
+    raised, started = _screen(monkeypatch, old, old, new)
+    assert desktop.bring_up(_page("https://www.chess.com")) is True
+    assert raised == [2] and started == ["https://www.chess.com"]
+
+
+def test_a_site_already_shown_is_raised_without_a_second_tab(monkeypatch):
+    raised, started = _screen(monkeypatch, [_win(2, "Chess.com - Play - Google Chrome", 7)])
+    assert desktop.bring_up(_page("https://www.chess.com/")) is True
+    assert raised == [2] and not started
+    assert desktop.bring_up(_page("https://www.chess.com/play?x=1")) is True and started  # a search still runs
+
+
+def test_a_running_app_is_raised_and_a_terminal_naming_it_is_not(monkeypatch):
+    steps = {"start": None, "key": "cmd+5", "what": "Telegram", "launch": ["gio", "launch", "/no"], "app": "Telegram"}
+    term, chat = _win(1, "fix telegram - Telegram notes", 8), _win(4, "Mẹ – (2)", 9)
+    raised, started = _screen(monkeypatch, [term, chat])
+    assert desktop.bring_up(steps) is True and raised == [4] and not started
+    raised, started = _screen(monkeypatch, [term], [term], [term, chat])
+    assert desktop.bring_up(steps) is True and raised == [4] and started == ["/no"]
+
+
+def test_no_window_is_not_a_success(monkeypatch):
+    raised, _ = _screen(monkeypatch, [])
+    assert desktop.bring_up(_page("https://x.vn/a"), wait_s=0.05) is False and not raised
+    monkeypatch.setattr(desktop, "windows", lambda: None)
+    assert desktop.bring_up(_page("https://x.vn/a")) is None
+
+
+def test_shortcuts_go_to_the_window_they_belong_to(monkeypatch):
+    monkeypatch.setattr(desktop, "default_browser", lambda: "google-chrome.desktop")
+    monkeypatch.setattr(desktop, "apps", lambda: [("google-chrome.desktop", None, ["Google Chrome"], [])])
+    term = dict(_win(1, "youtube notes", 8), focused=True)
+    video = _win(2, "Bài hát - YouTube - Google Chrome", 7)
+    mail = _win(3, "Mail - Google Chrome", 7)
+    raised, _ = _screen(monkeypatch, [video, mail, term])
+    assert desktop.aim("youtube") is None and raised == [2]
+    assert desktop.aim("browser") is None and raised == [2, 3]
+    assert "không phải trình duyệt" in desktop.aim("this_browser") and raised == [2, 3]
+    raised, _ = _screen(monkeypatch, [mail, term])
+    assert "YouTube" in desktop.aim("youtube") and not raised
+    raised, _ = _screen(monkeypatch, [dict(video, focused=True)])
+    assert desktop.aim("youtube") is None and desktop.aim("this_browser") is None and not raised
+    monkeypatch.setattr(desktop, "windows", lambda: None)
+    assert desktop.aim("youtube") is None
+
+
+def test_act_presses_nothing_when_the_window_is_missing(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from freefall.live.agent import LiveAgent
+
+    async def live_act(lines):
+        raise AssertionError("nothing may be pressed")
+
+    monkeypatch.setenv("FREEFALL_LIVE_OPEN", "1")
+    monkeypatch.setattr(desktop, "aim", lambda window: "không thấy")
+    agent = SimpleNamespace(
+        s=SimpleNamespace(platform="linux", mode="drive", live_act=live_act), act_lock=asyncio.Lock()
+    )
+    result = asyncio.run(LiveAgent.tool_act(agent, ["press k"], window="youtube"))
+    assert result == {"ok": False, "done": [], "error": "không thấy"}
 
 
 def test_the_notes_file_reaches_the_prompt_without_its_comments(tmp_path, monkeypatch):

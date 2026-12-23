@@ -100,6 +100,9 @@ pub fn require_monitor(mode: Mode, monitor: Option<ChannelMonitor>) -> Result<Ch
 
 /// Run against the brain with the real Linux backends.
 pub fn run_real(a: &Args, output: impl FnMut(String)) -> Result<(), String> {
+    freefall_client_core::live::TALK
+        .wanted
+        .store(a.ptt, std::sync::atomic::Ordering::SeqCst);
     let real = real_backends(a.mode, a.private.as_deref())?;
     let monitor = require_monitor(a.mode, real.monitor)?;
     let hooks = RunHooks {

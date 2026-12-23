@@ -30,9 +30,11 @@ from .. import draw
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..config import split_spec
 from ..decide.base import Question
+from ..decide.local import risky
 from ..platforms import resolve_platform
 from ..types import Frame, Message, ToolSpec
 from . import desktop
+from . import page as webpage
 from .gate import SpeechGate
 from .limit import Spend
 from .base import PRICES, LiveBackend, LiveEvent, Usage
@@ -339,6 +341,11 @@ class LiveAgent:
         self.stopping: asyncio.Task | None = None
         self.gate = SpeechGate() if os.environ.get("FREEFALL_LIVE_GATE") == "1" else None
         idle_gap_s = float(os.environ.get("FREEFALL_LIVE_IDLE_FRAME_S") or idle_gap_s)
+        if getattr(backend, "hears_utterances", False):
+            # Push-to-talk: the client already cut the request, and frames stay
+            # here until one is needed, so keep the newest.
+            self.gate, idle_gap_s = None, 1.0
+        self.idle_gap_s = idle_gap_s
         self.last_voice_t = -1e9
         self.last_tool_t = -1e9
         self.trace: list[dict[str, Any]] = []
@@ -553,7 +560,10 @@ class LiveAgent:
     def _cost(self) -> tuple[float, float]:
         """Estimated dollars so far: (the live model, the helper that locates
         elements and looks for windows)."""
-        live = self.metrics.usage.cost(self.backend.model)
+        # A backend that uses several models adds up its own dollars.
+        live = getattr(self.backend, "dollars", None)
+        if live is None:
+            live = self.metrics.usage.cost(self.backend.model)
         g = self.resolver.grounder
         price = PRICES.get(split_spec(g.spec)[1]) if g is not None else None
         if not price:
@@ -597,6 +607,7 @@ class LiveAgent:
             "task": self.tool_task,
             "draw": self.tool_draw,
             "open": self.tool_open,
+            "page": self.tool_page,  # push-to-talk only; not offered to any model
         }.get(ev.name)
         try:
             result = await handler(**ev.args) if handler else {"ok": False, "error": f"unknown tool {ev.name}"}
@@ -696,13 +707,18 @@ class LiveAgent:
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates'
         return resolved, None
 
-    async def tool_act(self, lines: list[str] | str = ()) -> dict:
+    async def tool_act(self, lines: list[str] | str = (), window: str = "") -> dict:
         if isinstance(lines, str):
             lines = [l for l in lines.splitlines() if l.strip()]
         if not lines:
             return {"ok": False, "error": "no lines"}
         done: list[str] = []
         async with self.act_lock:
+            # Push-to-talk names the window its shortcut belongs to.
+            here = desktop.enabled(resolve_platform(getattr(self.s, "platform", None)))
+            if window and here and self.s.mode == "drive":
+                if why := await asyncio.to_thread(desktop.aim, window):
+                    return {"ok": False, "done": done, "error": why}
             for line in lines[:12]:
                 resolved, err = await self._resolve_line(line.strip())
                 if err:
@@ -714,6 +730,30 @@ class LiveAgent:
                 if act_failed(status):
                     return {"ok": False, "done": done, "error": status}
         return {"ok": True, "done": done}
+
+    async def tool_page(self, op: str = "look", n: int = -1) -> dict:
+        """The web page in front, through the Chrome extension (page.py): what
+        can be clicked, then a click on one of those."""
+        if getattr(self.s, "target_app", None):
+            return {"ok": False, "error": "not while only one app is shared"}
+        async with self.act_lock:
+            if op == "look":
+                here = desktop.enabled(resolve_platform(getattr(self.s, "platform", None)))
+                if here and self.s.mode == "drive" and (why := await asyncio.to_thread(desktop.aim, "browser")):
+                    return {"ok": False, "error": why}
+                self.page_seen = await asyncio.to_thread(webpage.look)
+                return {k: self.page_seen[k] for k in ("ok", "elements", "error") if k in self.page_seen}
+            seen = getattr(self, "page_seen", None) or {}
+            label = next((e["label"] for e in seen.get("elements") or [] if e.get("n") == n), None)
+            if label is None:
+                return {"ok": False, "error": "no such element"}
+            if risky(label):
+                return {"ok": False, "error": "có thể không hoàn tác được, bạn tự bấm nhé"}
+            if self.s.mode != "drive":
+                return {"ok": False, "error": "chế độ thử: không bấm"}
+            result = await asyncio.to_thread(webpage.click, seen, n)
+            self.last_act_t = self.s.clock.now()
+            return result
 
     async def tool_draw(self, lines: list[str] | str = ()) -> dict:
         """Draw lines only (draw.py), through the same path as act: the brain's
@@ -771,6 +811,13 @@ class LiveAgent:
             await s.emit("say", text=f"(chạy thử) KHÔNG mở {what}: chế độ {s.mode}"[:300])
             return {"ok": False, "error": f"{s.mode} mode: nothing was opened. Tell the user; do not retry."}
         await asyncio.to_thread(desktop.close_overview)
+        raised = await asyncio.to_thread(desktop.bring_up, steps)
+        if raised:
+            await s.emit("say", text=f"Đã mở {what}"[:300])
+            return {"ok": True, "opened": what, "note": "it has the focus; do not open it again"}
+        if raised is False:
+            await s.emit("say", text=f"Đã gửi lệnh mở {what} nhưng chưa đưa được lên trước"[:300])
+            return {"ok": False, "error": f"{what} was not brought to the front. Say so; do not call open again."}
         page = what.startswith("http")
         front = None if page else await self._in_front(what, wait_s=0)
         if front:

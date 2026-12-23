@@ -78,6 +78,12 @@ _RISKY_WORDS = (
     "оплачиваю|оплатите|покупка|покупки|купите|пароли|пароля|паролем|войдите|отпишитесь|отписка"  # ru
 )
 RISKY_I18N = re.compile(rf"\b({_RISKY_WORDS})\b", re.I)
+# Vietnamese is matched with its accents only: without them "mua" (buy) is also
+# "mùa" (season) and "mưa" (rain).
+RISKY_VI = re.compile(
+    r"\b(gửi|xóa|xoá|mua|thanh toán|đặt hàng|chuyển tiền|chuyển khoản|đăng nhập|đăng xuất|đăng bài|mật khẩu|"
+    r"hủy đăng ký|huỷ đăng ký|rời nhóm|rời khỏi nhóm|gỡ cài đặt|dọn sạch thùng rác)\b"
+)
 RISKY_I18N_PLAIN = re.compile(
     "أرسل|ارسل|احذف|امسح|اشتر|ادفع|انشر|حذف|إرسال|ارسال|دفع|شراء|نشر|إزالة|ازالة|حوالة|"
     "تحويل الأموال|تحويل الاموال|تحويل المبلغ|تحويل مالي|"
@@ -200,6 +206,8 @@ def risky(text: str) -> bool:
     stripped from a copy only: the accented words in the lists (eliminación)
     and Devanagari vowel signs need them."""
     n = normalize(text)
+    if RISKY_VI.search(n):
+        return True
     for t in (n, strip_marks(_MARKED_SAFE.sub(" ", n))):
         if _match(t) or _match(t.translate(_LOOKALIKES)):
             return True

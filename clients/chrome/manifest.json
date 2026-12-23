@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Freefall: bấm theo tên",
+  "version": "0.1",
+  "description": "Lets the local freefall-live voice tool list and click the links and buttons of the page in front.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA3HLJ/WNNtkIOOdWTtgUqYXrIy/80E2xxD3MmGUxt1azysnmJw+wc1ijJp2lMWTb1uU6koobTmt0Oehmk2KdAjMk1EPFSEBwdnS7UgAb2nmWlGjpirkrXhpcjMnPkAlypjaZ8bGrhCYvTL+syIQyWZBu/mW9hg2gX9mvg0ePFmbRoQKJLoYbIHyleemjZwmDLOpEoYc4EmWRssD2x0Ix4xxbsCuCgjCbqven6+28V3ZX6saotPpFNXruBciJE3MZGjGEbLggXj8aWRJhEz0akO5HzvHXyRSmLbhEjN3DvsYrd39g1zcOghwkmD05TzaBy7Rsl8p6GowG1iGAF6V2F7QIDAQAB",
+  "permissions": ["nativeMessaging", "scripting", "alarms"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": { "service_worker": "background.js" },
+  "minimum_chrome_version": "116"
+}

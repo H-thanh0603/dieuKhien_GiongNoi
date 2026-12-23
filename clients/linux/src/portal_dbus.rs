@@ -6,6 +6,9 @@
 //! portal backend (GNOME, KDE, wlroots, Hyprland) and, for frames, the
 //! `pipewire` feature.
 
+use std::sync::atomic::Ordering;
+
+use freefall_client_core::live::TALK;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::Sender;
@@ -603,7 +606,14 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
     let mut props: HashMap<&str, Value> = HashMap::new();
     props.insert("description", Value::from("Stop Freefall (everything it is doing)"));
     props.insert("preferred_trigger", Value::from(monitor::STOP_SHORTCUT_TRIGGER));
-    let shortcuts = vec![(monitor::STOP_SHORTCUT_ID, props)];
+    let mut shortcuts = vec![(monitor::STOP_SHORTCUT_ID, props)];
+    let talk = TALK.wanted.load(Ordering::SeqCst);
+    if talk {
+        let mut props: HashMap<&str, Value> = HashMap::new();
+        props.insert("description", Value::from("Talk to Freefall (hold, or tap)"));
+        props.insert("preferred_trigger", Value::from(monitor::TALK_SHORTCUT_TRIGGER));
+        shortcuts.push((monitor::TALK_SHORTCUT_ID, props));
+    }
     let results = p.request(
         GS,
         "BindShortcuts",
@@ -613,6 +623,10 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
     // Only a shortcut the compositor bound to real keys can stop the agent.
     let bound = results.get("shortcuts").map(|v| parse_shortcuts(v)).unwrap_or_default();
     monitor::bound_trigger(&bound)?;
+    let talk_bound = bound
+        .iter()
+        .any(|(id, trigger)| id == monitor::TALK_SHORTCUT_ID && !trigger.trim().is_empty());
+    TALK.bound.store(talk && talk_bound, Ordering::SeqCst);
     let proxy = zbus::blocking::proxy::Builder::<zbus::blocking::Proxy>::new(&p.conn)
         .destination(DESTINATION)
         .map_err(e)?
@@ -624,6 +638,26 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
         .build()
         .map_err(e)?;
     let activated = proxy.receive_signal("Activated").map_err(e)?;
+    if talk && talk_bound {
+        let released = proxy.receive_signal("Deactivated").map_err(e)?;
+        let session = session.clone();
+        std::thread::Builder::new()
+            .name("freefall-talk-release".into())
+            .spawn(move || {
+                for msg in released {
+                    let Ok((handle, id, _ts, _o)) =
+                        msg.body()
+                            .deserialize::<(OwnedObjectPath, String, u64, HashMap<String, OwnedValue>)>()
+                    else {
+                        continue;
+                    };
+                    if handle == session && id == monitor::TALK_SHORTCUT_ID {
+                        TALK.release();
+                    }
+                }
+            })
+            .map_err(|err| format!("shortcut thread: {err}"))?;
+    }
     std::thread::Builder::new()
         .name("freefall-stop-shortcut".into())
         .spawn(move || {
@@ -637,6 +671,9 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
                 };
                 if handle != session {
                     continue;
+                }
+                if id == monitor::TALK_SHORTCUT_ID {
+                    TALK.press();
                 }
                 if let Some(ev) = monitor::shortcut_activated(&id)
                     && tx.send(ev).is_err()

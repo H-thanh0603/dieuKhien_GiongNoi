@@ -48,6 +48,8 @@ pub struct Args {
     pub speak: bool,
     /// Live mode: keep the microphone open while the reply plays (headphones).
     pub barge_in: bool,
+    /// Live mode: send only what is said while the talk shortcut is on.
+    pub ptt: bool,
 }
 
 const LIVE_SECONDS: u64 = 900;
@@ -71,6 +73,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
         mic_file: None,
         speak: true,
         barge_in: false,
+        ptt: false,
     };
     let mut seconds_given = false;
     let mut it = args.iter();
@@ -91,6 +94,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
             "--mic-file" => a.mic_file = Some(value()?),
             "--no-speak" => a.speak = false,
             "--barge-in" => a.barge_in = true,
+            "--ptt" => (a.ptt, a.live) = (true, true),
             "--dialog-confirm" => a.dialog_confirm = true,
             "--fake" => a.fake = true,
             "--drive-consent" => a.drive_consent = true,
@@ -124,7 +128,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
-pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME] [--seconds N] [--drive-consent] [--confirm|--ask-confirm|--dialog-confirm] [--live [--idle N] [--live-provider SPEC] [--mic-file WAV]]";
+pub const USAGE: &str = "usage: --fake [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--private NAME] [--seconds N] [--drive-consent] [--confirm|--ask-confirm|--dialog-confirm] [--live [--idle N] [--live-provider SPEC] [--mic-file WAV] [--barge-in]] [--ptt]";
 
 /// The fake app instance `--private` binds to in fake runs.
 pub const FAKE_TARGET: TargetBinding = TargetBinding {

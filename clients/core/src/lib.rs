@@ -8,6 +8,7 @@
 
 pub mod backend;
 pub mod fakes;
+pub mod feedback;
 pub mod lines;
 pub mod live;
 pub mod media;

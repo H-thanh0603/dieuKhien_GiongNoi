@@ -3,17 +3,22 @@
 Typing an app's name into the Activities overview does not work for the Linux
 client: it types by pasting, and Wayland gives the clipboard tool no focus
 while the overview is up. So apps are opened by their desktop entry instead.
-An app pinned to the dock is raised with Super+<its position>, which GNOME
-honours for a running app too; launching its entry again often does not.
+Wayland gives a window opened from the background no focus. With the WinRects
+GNOME Shell extension (part of cua-driver) its window is found and activated
+through D-Bus. Without it, an app pinned to the dock is raised with Super+<its
+position>.
 """
 
 from __future__ import annotations
 
 import ast
+import json
 import os
 import subprocess
+import time
 import unicodedata
 from pathlib import Path
+from urllib.parse import urlsplit
 
 # Spoken names that no desktop entry carries.
 BROWSER_WORDS = {"browser", "web browser", "trình duyệt", "trình duyệt web"}
@@ -202,3 +207,142 @@ def plan(name: str, installed: list | None = None) -> dict:
 
 def start(argv: list[str]) -> None:
     _spawn(*argv)
+
+
+# ------------------------------------------------------------ bringing to front
+_WINRECTS = ["busctl", "--user", "--json=short", "call", "org.gnome.Shell", "/org/cua/WinRects", "org.cua.WinRects"]
+
+
+def _winrects(*args: str):
+    """One call to the extension; None when it is not there."""
+    try:
+        out = subprocess.run([*_WINRECTS, *args], capture_output=True, text=True, timeout=3, check=True).stdout
+        return json.loads(out)["data"][0]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, IndexError, TypeError):
+        return None
+
+
+def windows() -> list[dict] | None:
+    """Open windows, bottom to top; None when they cannot be listed."""
+    found = _winrects("GetRects")
+    try:
+        return None if found is None else sorted(json.loads(found), key=lambda w: w.get("stacking", 0))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def activate(window_id: int) -> bool:
+    """Bring a window to the front; True when it then has the focus."""
+    return _winrects("Activate", "u", str(int(window_id))) is True
+
+
+def _program(pid: int) -> str:
+    try:
+        argv0 = Path(f"/proc/{int(pid)}/cmdline").read_bytes().split(b"\0")[0]
+    except (OSError, ValueError):
+        return ""
+    return Path(argv0.decode(errors="replace")).name.casefold()
+
+
+def _is_app(window: dict, app: str, programs: set[str]) -> bool:
+    """By the window's title ("x - Google Chrome", "Telegram (5)") or its program.
+    Never by a title that only mentions the app: a terminal often does."""
+    title, name = _fold(window.get("title") or ""), _fold(app)
+    if title == name or title.startswith(f"{name} (") or title.endswith((f"- {name}", f"— {name}")):
+        return True
+    return _program(window.get("pid") or 0) in programs
+
+
+def _programs(steps: dict) -> set[str]:
+    names = {_fold(steps["app"]), _fold(steps["app"]).replace(" ", "-")}
+    launch = steps.get("launch")
+    if launch:
+        words = _entry(Path(launch[-1])).get("Exec", "").split()
+        if words:
+            names.add(Path(words[0]).name.casefold())
+    return names - {"env", "flatpak", "snap", "sh", "bash"}
+
+
+def _site(url: str) -> list[str]:
+    """Words of the address a page title is likely to hold."""
+    host = urlsplit(url).hostname or ""
+    return [p for p in host.split(".") if p not in ("www", "com", "net", "org", "vn", "io", "co")]
+
+
+def _shows(window: dict, app: str, words: list[str]) -> bool:
+    title = _fold(window.get("title") or "").removesuffix(_fold(app))
+    return any(w in title for w in words)
+
+
+def bring_up(steps: dict, wait_s: float = 6.0, settle_s: float = 2.5) -> bool | None:
+    """Open what `plan` found and give it the focus. True when a window of it
+    has the focus, False when none could be raised, None when windows cannot be
+    listed here (nothing has been started then). Blocks."""
+    before = windows()
+    if before is None:
+        return None
+    app, page = steps["app"], steps["what"].startswith("http")
+    programs = _programs(steps)
+
+    def of_app(found: list[dict]) -> list[dict]:
+        return [w for w in found if _is_app(w, app, programs)]
+
+    if page:
+        words = _site(steps["what"])
+        parts = urlsplit(steps["what"])
+        # The bare site is already a window's page: show it, open no second tab.
+        if parts.path in ("", "/") and not parts.query:
+            there = [w for w in of_app(before) if _shows(w, app, words)]
+            if there:
+                return activate(there[-1]["id"])
+    elif running := of_app(before):
+        return activate(running[-1]["id"])
+    start(steps["start"] or steps["launch"])
+    titles = {w["id"]: w.get("title") for w in before}
+    began = time.monotonic()
+    while (spent := time.monotonic() - began) < wait_s:
+        time.sleep(0.2)
+        now = of_app(windows() or [])
+        if page:
+            # The window that got the tab now shows the site; failing that, any
+            # whose title changed, once the page has had time to name itself.
+            found = [w for w in now if titles.get(w["id"]) != w.get("title") and _shows(w, app, words)]
+            if not found and spent >= settle_s:
+                found = [w for w in now if titles.get(w["id"]) != w.get("title")] or now
+        else:
+            found = now
+        if found:
+            return activate(found[-1]["id"])
+    return False
+
+
+def aim(target: str) -> str | None:
+    """Put the window a shortcut is meant for in front, so it is not typed into
+    whatever happens to have the focus. `youtube`: a browser window showing
+    YouTube. `browser`: any browser window. `this_browser`: only the window in
+    front, if it is a browser (for keys that destroy something).
+
+    None when it is in front now (or windows cannot be listed here, as before),
+    else why the keys must not be pressed. Blocks."""
+    found = windows()
+    if found is None:
+        return None
+    default = default_browser()
+    app = next((a[2][0] for a in apps() if a[0] == default), "web browser")
+    programs = _programs({"app": app, "launch": None})
+    suitable = [w for w in found if _is_app(w, app, programs)]
+    if target == "youtube":
+        ours = f"youtube - {_fold(app)}"
+        suitable = [w for w in suitable if _fold(w.get("title") or "").endswith(ours)]
+    if any(w.get("focused") for w in suitable):
+        return None
+    if target == "this_browser":
+        return "cửa sổ đang đứng không phải trình duyệt"
+    if not suitable:
+        return (
+            "không thấy cửa sổ nào đang hiện YouTube" if target == "youtube" else "không thấy trình duyệt nào đang mở"
+        )
+    if not activate(suitable[-1]["id"]):
+        return "không đưa được cửa sổ lên trước"
+    time.sleep(0.3)  # the keys must not overtake the window
+    return None

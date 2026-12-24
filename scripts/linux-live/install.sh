@@ -5,16 +5,20 @@
 #   scripts/linux-live/install.sh --chrome   thêm phần nối với tiện ích Chrome
 #   scripts/linux-live/install.sh --web      thêm việc nhiều bước trên web (browser-use, ~260 MB)
 #   scripts/linux-live/install.sh --hermes   thêm plugin /ff cho Hermes Agent (điều khiển từ Telegram)
+#   scripts/linux-live/install.sh --voice    đọc trả lời thành tiếng (giọng tại máy, ~21 MB)
+#   scripts/linux-live/install.sh --autostart  mở cửa sổ Freefall khi đăng nhập
 set -euo pipefail
 here="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 repo="$(cd "$here/../.." && pwd)"
-ear=0 chrome=0 web=0 hermes=0
+ear=0 chrome=0 web=0 hermes=0 voice=0 autostart=0
 for arg in "$@"; do
   case "$arg" in
     --ear) ear=1 ;;
     --chrome) chrome=1 ;;
     --web) web=1 ;;
     --hermes) hermes=1 ;;
+    --voice) voice=1 ;;
+    --autostart) autostart=1 ;;
     *) echo "Không hiểu: $arg" >&2; exit 2 ;;
   esac
 done
@@ -72,6 +76,13 @@ fi
 [ -e "$HOME/.config/freefall/live-notes.md" ] || cp "$here/live-notes.example.md" "$HOME/.config/freefall/live-notes.md"
 
 [ "$ear" = 1 ] && "$repo/.venv/bin/python" -m freefall.live.ear
+[ "$voice" = 1 ] && "$repo/.venv/bin/python" -m freefall.live.speak
+if [ "$autostart" = 1 ]; then
+  entry="${XDG_DATA_HOME:-$HOME/.local/share}/applications/org.freefall.App.desktop"
+  starts="${XDG_CONFIG_HOME:-$HOME/.config}/autostart"
+  mkdir -p "$starts"
+  if [ -f "$entry" ]; then cp "$entry" "$starts/"; else echo "Chưa có cửa sổ Freefall để tự mở."; fi
+fi
 [ "$chrome" = 1 ] && "$repo/.venv/bin/python" -I "$repo/src/freefall/live/page.py" install
 
 if [ "$web" = 1 ]; then

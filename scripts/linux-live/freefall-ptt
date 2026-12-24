@@ -6,4 +6,6 @@
 export FREEFALL_PTT_COMMANDS="${FREEFALL_PTT_COMMANDS:-$HOME/.config/freefall/commands.json}"
 # Từ cần nghe thêm cho tai tại máy (Gipformer), mỗi dòng một từ.
 export FREEFALL_PTT_HOTWORDS="${FREEFALL_PTT_HOTWORDS:-$HOME/.config/freefall/hotwords.txt}"
+# Đọc thành tiếng câu hỏi lại, câu trả lời và lỗi (giọng chạy trên máy). Đặt 0 để tắt.
+export FREEFALL_SPEAK="${FREEFALL_SPEAK:-1}"
 exec "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/freefall-live" --ptt --live-provider ptt:gemini-decision-2 --idle 0 --seconds 3600 "$@"

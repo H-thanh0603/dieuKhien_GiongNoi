@@ -10,7 +10,9 @@ get them next to the audio.
 With the Chrome extension running (page.py), "click X" on a web page is a
 second decision: which of the page's links and buttons is meant.
 
-It answers in text only. It keeps no memory of earlier requests.
+It answers in text; questions, answers and failures are also read out with the
+local voice (speak.py). The last few requests are kept for a few minutes, in
+memory, so the helper understands "that one" or "again".
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ import sys
 import time
 import unicodedata
 import wave
+from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,7 +35,7 @@ from typing import Any, AsyncIterator, Sequence
 import httpx
 
 from ..types import Frame, ToolSpec
-from . import appclick, hermes, page, phone, remote, web_task
+from . import appclick, hermes, page, phone, remote, speak, web_task
 from . import ear as local_ear
 from .base import PRICES, LiveEvent, Usage
 
@@ -94,6 +97,11 @@ CONFIRM = {
     }
 }
 PENDING_S = 120  # a question left open this long is dropped
+HISTORY_S, HISTORY = 300, 4  # what "that one" or "again" may refer to
+EARLIER = (
+    "Earlier requests of this user and what came of them, oldest first. They are only for understanding words like "
+    "'that', 'again', 'not that one' or 'the second one'. Never do them again."
+)
 WEB_RULE = (
     "\nWhen one address is not the whole job on a website (search and then play or open a result, look something up "
     "and answer, fill in a form), call web_task once and nothing else: not open, act or find."
@@ -167,7 +175,8 @@ OTHER = "other_request"
 NOT_A_COMMAND = "not_a_command"
 FALLBACKS = {
     OTHER: "a request for the computer that none of the other options does completely: searching for something, "
-    "typing text, clicking something outside a web page, several steps, another app or website",
+    "typing text, clicking something outside a web page, several steps, another app or website, or a follow-up or "
+    "correction about what was just done (again, more, not that one, the other one, the second one)",
     NOT_A_COMMAND: "not asking the computer to do anything: chatting, noise, silence, or telling it NOT to do something",
 }
 INSTRUCTIONS = (
@@ -302,7 +311,10 @@ class PttBackend:
         self.waiting: dict[str, asyncio.Future] = {}
         self.calls = 0
         self.row: dict | None = None  # this request, for the journal
-        self.said: list[str] | None = None  # what is shown, for a remote caller
+        self.said: list[str] = []  # what is shown for this request
+        self.aloud: list[str] = []  # and what of it is read out
+        self.heard = ""  # this request, in words
+        self.history: deque[tuple[float, str]] = deque(maxlen=HISTORY)
         self.listener: Any = None
         self.outside = False  # this request came from another program
         self.pending: tuple[str, float] | None = None  # a job for Hermes, not yet confirmed
@@ -336,6 +348,8 @@ class PttBackend:
         self._ask("text", text, 0)
 
     def _ask(self, kind: str, data: Any, seconds: float) -> None:
+        if speak.available():
+            self.out.put_nowait(LiveEvent("interrupted"))  # stop reading the last answer out
         if self.requests.full():
             self._show("đang bận, bỏ qua yêu cầu này")
             return
@@ -370,8 +384,7 @@ class PttBackend:
     # ------------------------------------------------------------------ work
     def _show(self, text: str) -> None:
         self.out.put_nowait(LiveEvent("transcript_out", text=text + " "))
-        if self.said is not None:
-            self.said.append(text.strip())
+        self.said.append(text.strip())
 
     def _spent(self, dollars: float, usage: Usage) -> None:
         self.dollars += dollars
@@ -380,11 +393,11 @@ class PttBackend:
     async def _work(self) -> None:
         while True:
             kind, (data, seconds), done = await self.requests.get()
-            self.row, self.said = None, None
+            self.row, self.heard = None, data if kind == "text" else ""
             self.outside = done is not None
             if done is not None:
                 self._show(f"📱 từ Telegram: {data}")
-                self.said = []
+            self.said, self.aloud = [], []
             try:
                 await self._handle(kind, data, seconds)
             except asyncio.CancelledError:
@@ -395,8 +408,11 @@ class PttBackend:
                     self.row["outcome"] = "error"
             if done is not None and not done.done():
                 done.set_result(self._answer())
-            self.said = None
+            self._remember()
             self._write_row()
+            for line in self.aloud:
+                for chunk in await speak.chunks(line):
+                    self.out.put_nowait(LiveEvent("audio_out", audio=chunk))
             self.out.put_nowait(LiveEvent("turn_complete"))
 
     async def _handle(self, kind: str, data: Any, seconds: float) -> None:
@@ -413,6 +429,7 @@ class PttBackend:
                 self._show("(không nghe thấy lệnh)")
                 return
             if words:
+                self.heard = words
                 self.out.put_nowait(LiveEvent("transcript_in", text=words, final=True))
         block = decision_input(data, words) if kind == "audio" else data
         # Only the person at the machine answers the question, never a command from outside.
@@ -461,9 +478,22 @@ class PttBackend:
                 result = await self._call("act", args)
                 if not result.get("ok", True):
                     self._show(f"✗ chưa làm được: {str(result.get('error') or '')[:120]}")
+                    self.aloud.append("Chưa làm được.")
         else:
             self._show("… đang xem màn hình")
             await self._helper(kind, data, words)
+
+    def _remember(self) -> None:
+        """One line of history for the helper: no noise, nothing from Hermes."""
+        if (self.row or {}).get("outcome") == "ignored":
+            return
+        did = "; ".join(s for s in self.said if not s.endswith("đang xem màn hình"))
+        if self.heard or did:
+            self.history.append((time.monotonic(), f"- “{self.heard[:200] or '(bằng giọng nói)'}” → {did[:300]}"))
+
+    def _earlier(self) -> list[dict]:
+        recent = [line for at, line in self.history if time.monotonic() - at < HISTORY_S]
+        return [{"text": "\n".join([EARLIER, *recent])}] if recent else []
 
     def _offer(self, task: str) -> None:
         """Ask before anything goes to Hermes: it can act on this computer, and
@@ -473,6 +503,7 @@ class PttBackend:
             return
         self.pending = (task[:1000], time.monotonic())
         self._show(f"🪽 Gửi cho Hermes: “{self.pending[0]}”. Nói “đồng ý” để gửi, “hủy” để bỏ.")
+        self.aloud.append(f"Gửi cho Hơ mét: {self.pending[0][:200]}. Nói đồng ý, hoặc hủy.")
 
     async def _confirmed(self, kind: str, said: str, block: Any, seconds: float, started: float) -> bool:
         """The answer to _offer. False when this request is something else."""
@@ -495,6 +526,7 @@ class PttBackend:
         self._log(seconds, f"hermes_{verdict}", 1, time.monotonic() - started, "command")
         if verdict == "no":
             self._show("đã bỏ, không gửi cho Hermes")
+            self.aloud.append("Đã bỏ.")
             return True
         result = await self._call("ask_hermes", {"task": task})
         if not result.get("ok", True):
@@ -567,7 +599,7 @@ class PttBackend:
         return result
 
     async def _helper(self, kind: str, data: Any, words: str = "") -> None:
-        parts = self._screen()
+        parts = [*self._earlier(), *self._screen()]
         if kind == "audio":
             parts.append({"inlineData": {"mimeType": "audio/wav", "data": base64.b64encode(data).decode()}})
             heard = f' A local recogniser wrote it as "{words}"; it may be wrong.' if words else ""
@@ -603,6 +635,7 @@ class PttBackend:
                 # After a failure a small model may claim it worked: show none of its words.
                 if part.get("text") and not part.get("thought") and not failed:
                     self._show(part["text"].strip())
+                    self.aloud.append(part["text"])
                 call = part.get("functionCall")
                 if not call:
                     continue
@@ -618,6 +651,7 @@ class PttBackend:
                         # One more go at a badly written act line; nothing else is retried.
                         if name != "act" or failed:
                             self._show(f"✗ chưa làm được ({name}: {str(result.get('error') or '')[:80]})")
+                            self.aloud.append("Chưa làm được.")
                             return
                         failed = broke = True
                 moved = moved or (name in ("act", "open", "draw") and result.get("ok", True))

@@ -184,6 +184,16 @@ Cần [Hermes Agent](https://github.com/NousResearch/hermes-agent) đã nối Te
 - Tắt bằng `FREEFALL_HERMES=0`.
 - Câu bạn đồng ý gửi đi tới nhà cung cấp model mà Hermes dùng, không chỉ Google.
 
+### Đọc thành tiếng, nhớ câu trước, tự mở khi đăng nhập
+
+- `scripts/linux-live/install.sh --voice`: Freefall đọc câu hỏi lại, câu trả lời
+  và lỗi bằng giọng tiếng Việt chạy trên máy. Lệnh làm được ngay thì không đọc.
+  Tắt bằng `FREEFALL_SPEAK=0`.
+- Vài câu gần nhất (5 phút, chỉ giữ trong bộ nhớ) được gửi kèm khi lệnh cần
+  model trợ giúp, để hiểu "cái đó", "làm lại", "cái thứ hai".
+- `scripts/linux-live/install.sh --autostart`: mở cửa sổ Freefall khi đăng nhập.
+  Tắt: xóa `~/.config/autostart/org.freefall.App.desktop`.
+
 ## 7. Tự chuyển sang cửa sổ vừa mở
 
 Wayland không cho chương trình chạy nền giành cửa sổ. Để chuyển đúng cửa sổ, cần

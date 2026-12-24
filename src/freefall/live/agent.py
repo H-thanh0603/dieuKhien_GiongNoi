@@ -33,7 +33,7 @@ from ..decide.base import Question
 from ..decide.local import risky
 from ..platforms import resolve_platform
 from ..types import Frame, Message, ToolSpec
-from . import appclick, desktop, hermes, phone, web_task
+from . import appclick, desktop, hermes, phone, speak, web_task
 from . import page as webpage
 from .gate import SpeechGate
 from .limit import Spend
@@ -870,6 +870,8 @@ class LiveAgent:
     async def _web(self, task: str) -> None:
         async def tell(text: str, *, final: bool = False) -> None:
             await self.s.emit("say", text=f"🌐 {text}"[:300])
+            if final:
+                await LiveAgent._voice(self, text)
             # The end of a job goes to the phone too: the user may have walked away.
             if final and os.environ.get("FREEFALL_TELEGRAM_NOTIFY") != "0" and phone.available():
                 await asyncio.to_thread(phone.send, f"Freefall · {task[:100]}\n{text}")
@@ -943,6 +945,7 @@ class LiveAgent:
         except OSError as exc:
             ok, reply = False, str(exc)
         await self.s.emit("say", text=f"🪽 {'✓' if ok else '✗'} {' '.join(reply.split())}"[:600])
+        await LiveAgent._voice(self, reply if ok else "Hơ mét báo lỗi.")
         if os.environ.get("FREEFALL_TELEGRAM_NOTIFY") != "0" and phone.available():
             await asyncio.to_thread(phone.send, f"Hermes · {task[:100]}\n{reply}", 3500)
 
@@ -1098,8 +1101,15 @@ class LiveAgent:
         if os.environ.get("FREEFALL_LIVE_USAGE") == "1":
             print(f"   [live] {text}", file=sys.stderr, flush=True)
 
+    async def _voice(self, text: str) -> None:
+        """Read a line out with the local voice (push-to-talk; speak.py)."""
+        if getattr(self, "speak", False):
+            for chunk in await speak.chunks(text):
+                await self.s.emit_media(3, chunk)
+
     async def tool_say(self, text: str = "") -> dict:
         await self.s.emit("say", text=text[:300])
+        await self._voice(text)
         return {"ok": True}
 
     async def tool_task(self, op: str = "status", text: str = "") -> dict:

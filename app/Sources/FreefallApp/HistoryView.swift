@@ -12,8 +12,13 @@ struct HistoryView: View {
         Self.filter(state.tasks, matching: query)
     }
 
+    private static func searchTerm(_ query: String) -> String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func filter(_ tasks: [TaskRecord], matching query: String) -> [TaskRecord] {
-        query.isEmpty ? tasks : tasks.filter { $0.title.localizedCaseInsensitiveContains(query) }
+        let term = searchTerm(query)
+        return term.isEmpty ? tasks : tasks.filter { $0.title.localizedCaseInsensitiveContains(term) }
     }
 
     var groups: [(String, [TaskRecord])] {
@@ -45,7 +50,7 @@ struct HistoryView: View {
             if let t = Self.detailTask(from: state.tasks, matching: query, selection: selection) {
                 detail(t)
             } else {
-                Text(query.isEmpty ? "No tasks yet" : "No tasks match your search").font(T.body).foregroundStyle(P.ink2)
+                Text(Self.searchTerm(query).isEmpty ? "No tasks yet" : "No tasks match your search").font(T.body).foregroundStyle(P.ink2)
             }
         }
         .tint(P.canopy)
@@ -95,6 +100,8 @@ struct HistoryView: View {
                         state.mode = .dryRun
                         state.ask(t.title, replay: true)  // never remembered: the title may be model text
                     }.buttonStyle(SecondaryButton())
+                        // A typing request saved as its length: nothing to replay.
+                        .disabled(t.titleIsRedacted)
                     Button("Copy log") {
                         let log = t.steps.map { "\($0.line)\t\(String(format: "%.2f s", $0.totalMs / 1000))" }.joined(separator: "\n")
                         NSPasteboard.general.clearContents()

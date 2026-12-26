@@ -47,7 +47,9 @@ async def serve(handle: Callable[[str], Awaitable[str]]) -> asyncio.AbstractServ
 
     async def client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
-            text = str(json.loads(await asyncio.wait_for(reader.readline(), 5))["text"]).strip()
+            async with asyncio.timeout(5):
+                line = await reader.readline()
+            text = str(json.loads(line)["text"]).strip()
             reply = await handle(text[:MAX_CHARS]) if text else "không có lệnh"
             writer.write(json.dumps({"reply": reply}, ensure_ascii=False).encode() + b"\n")
             await writer.drain()

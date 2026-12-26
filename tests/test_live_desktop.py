@@ -90,6 +90,7 @@ def _agent(mode, seen, monkeypatch, answers):
 
 def test_opened_is_only_said_once_the_screen_shows_it(monkeypatch):
     import asyncio
+    from contextlib import nullcontext
 
     def run(mode, answers):
         seen = []
@@ -181,6 +182,7 @@ def test_shortcuts_go_to_the_window_they_belong_to(monkeypatch):
 
 def test_act_presses_nothing_when_the_window_is_missing(monkeypatch):
     import asyncio
+    from contextlib import nullcontext
     from types import SimpleNamespace
 
     from freefall.live.agent import LiveAgent
@@ -191,7 +193,7 @@ def test_act_presses_nothing_when_the_window_is_missing(monkeypatch):
     monkeypatch.setenv("FREEFALL_LIVE_OPEN", "1")
     monkeypatch.setattr(desktop, "aim", lambda window: "không thấy")
     agent = SimpleNamespace(
-        s=SimpleNamespace(platform="linux", mode="drive", live_act=live_act), act_lock=asyncio.Lock(), backend=None
+        s=SimpleNamespace(platform="linux", mode="drive", live_turn=lambda: nullcontext(True), live_act=live_act), act_lock=asyncio.Lock(), denials=0, closed=False, backend=None
     )
     result = asyncio.run(LiveAgent.tool_act(agent, ["press k"], window="youtube"))
     assert result == {"ok": False, "done": [], "error": "không thấy"}
@@ -199,6 +201,7 @@ def test_act_presses_nothing_when_the_window_is_missing(monkeypatch):
 
 def test_a_live_model_cannot_undo_a_toggle_by_repeating_it(monkeypatch):
     import asyncio
+    from contextlib import nullcontext
     from types import SimpleNamespace
 
     from freefall.live.agent import LiveAgent
@@ -214,8 +217,8 @@ def test_a_live_model_cannot_undo_a_toggle_by_repeating_it(monkeypatch):
 
     monkeypatch.delenv("FREEFALL_LIVE_OPEN", raising=False)
     agent = SimpleNamespace(
-        s=SimpleNamespace(platform="linux", mode="drive", live_act=live_act, clock=SimpleNamespace(now=lambda: now[0])),
-        act_lock=asyncio.Lock(),
+        s=SimpleNamespace(platform="linux", mode="drive", live_turn=lambda: nullcontext(True), live_act=live_act, clock=SimpleNamespace(now=lambda: now[0])),
+        act_lock=asyncio.Lock(), denials=0, closed=False,
         backend=SimpleNamespace(),
         utterances=1,
         toggled=None,
@@ -282,6 +285,7 @@ def test_a_small_change_counts_and_our_own_notification_does_not():
 
 def test_push_to_talk_looks_whether_a_key_did_anything(monkeypatch):
     import asyncio
+    from contextlib import nullcontext
     from types import SimpleNamespace
 
     from freefall.live import agent as live_agent
@@ -300,12 +304,12 @@ def test_push_to_talk_looks_whether_a_key_did_anything(monkeypatch):
             agent = SimpleNamespace(
                 s=SimpleNamespace(
                     platform="linux",
-                    mode="drive",
+                    mode="drive", live_turn=lambda: nullcontext(True),
                     live_act=live_act,
                     clock=SimpleNamespace(now=lambda: 0.0),
                     ring=SimpleNamespace(newest=lambda: screen[0]),
                 ),
-                act_lock=asyncio.Lock(),
+                act_lock=asyncio.Lock(), denials=0, closed=False,
                 backend=SimpleNamespace(hears_utterances=True),
             )
 

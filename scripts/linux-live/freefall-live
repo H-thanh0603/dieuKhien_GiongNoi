@@ -58,6 +58,8 @@ export FREEFALL_LIVE_MAX_USD_DAY="${FREEFALL_LIVE_MAX_USD_DAY:-3}"
 export FREEFALL_LIVE_VOICE="${FREEFALL_LIVE_VOICE:-}"
 export FREEFALL_STALE_GRACE_S="${FREEFALL_STALE_GRACE_S:-1.5}"
 export FREEFALL_STALE_MAX_AGE_S="${FREEFALL_STALE_MAX_AGE_S:-30}"
+# Giữ app id cũ: quyền phím tắt GNOME đã cấp và file .desktop đang cài dùng id này.
+export FREEFALL_APP_ID="${FREEFALL_APP_ID:-io.github.walidboulanouar.Freefall}"
 
 if (exec 3<>"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null; then
   echo "Cổng $PORT đang bận (một freefall-live khác?). Đặt FREEFALL_LIVE_PORT=..." >&2

@@ -55,3 +55,80 @@ private func step(_ id: String, _ line: String) -> Step {
     let tasks = try JSONDecoder().decode([TaskRecord].self, from: Data(json.utf8))
     #expect(tasks.count == 1 && tasks[0].id == "2" && tasks[0].run == nil && tasks[0].steps.count == 1)
 }
+
+@Test func taskHistoryRetainsOnlyNewestFinishedRunsWithoutDroppingPendingRuns() {
+    let start = Date(timeIntervalSince1970: 1000)
+    var tasks = (1...200).map { number in
+        TaskRecord(id: String(number), title: "Finished", state: "done", started: start, ended: start, mode: "guide")
+    }
+    tasks += [
+        TaskRecord(id: "active", run: "test/active", title: "Active", state: "active", started: start, mode: "guide"),
+        TaskRecord(id: "queued", run: "test/queued", title: "Queued", state: "queued", started: start, mode: "guide"),
+    ]
+    TaskBook.update(TaskUpdated(taskID: "new", state: "done", title: "New"), session: "test", mode: "guide", in: &tasks, now: start)
+    #expect(tasks.count == 202)
+    #expect(tasks.first?.title == "New")
+    #expect(!tasks.contains { $0.id == "200" })
+    #expect(tasks.suffix(2).map(\.id) == ["active", "queued"])
+
+    TaskBook.update(TaskUpdated(taskID: "active", state: "done", title: "Active"), session: "test", mode: "guide", in: &tasks, now: start)
+    #expect(tasks.count == 201)
+    #expect(tasks.last?.id == "queued")
+}
+
+@Test func anUnfinishedRecordOfAnEarlierSessionCountsTowardTheHistoryLimit() {
+    let start = Date(timeIntervalSince1970: 1000)
+    // The app quit mid-task last time: that record stays "active" for good.
+    let stale = TaskRecord(id: "stale", run: "old/1", title: "Interrupted", state: "active", started: start, mode: "guide")
+    var tasks = [stale] + (1...199).map { number in
+        TaskRecord(id: String(number), title: "Finished", state: "done", started: start, ended: start, mode: "guide")
+    }
+    TaskBook.update(TaskUpdated(taskID: "a", state: "done", title: "A"), session: "new", mode: "guide", in: &tasks, now: start)
+    #expect(tasks.count == 200 && tasks.contains { $0.id == "stale" })
+    TaskBook.update(TaskUpdated(taskID: "b", state: "active", title: "B"), session: "new", mode: "guide", in: &tasks, now: start)
+    #expect(tasks.count == 201)  // this session's active run is outside the limit
+    TaskBook.update(TaskUpdated(taskID: "c", state: "done", title: "C"), session: "new", mode: "guide", in: &tasks, now: start)
+    #expect(tasks.count == 201 && tasks.contains { $0.title == "B" })
+    #expect(!tasks.contains { $0.id == "199" })
+    for n in 0..<200 {
+        TaskBook.update(TaskUpdated(taskID: "d\(n)", state: "done", title: "D"), session: "new", mode: "guide", in: &tasks, now: start)
+    }
+    #expect(!tasks.contains { $0.id == "stale" })
+    #expect(tasks.contains { $0.title == "B" && $0.state == "active" })
+}
+
+@Test func historyFileKeepsTypedTextOnlyAsItsLength() throws {
+    // A password, a card number and plain text, typed by line and by element:
+    // the saved bytes hold none of them, only their lengths.
+    let values = ["hunter2-Secret", "4111 1111 1111 1111", "lunch at noon"]
+    var steps = [Step(id: "c_1", line: "type \"\(values[0])\"", text: Step.words(for: "type \"\(values[0])\""), status: .done)]
+    steps.append(Step(id: "c_2", line: "type #4 \"\(values[1])\"", text: Step.words(for: "type #4 \"\(values[1])\""), status: .done))
+    steps.append(Step(id: "c_3", line: "type \"\(values[2])\"", text: Step.words(for: "type \"\(values[2])\""), status: .done))
+    steps.append(step("c_4", "click 10 10"))
+    #expect(steps[0].text.contains(values[0]))  // on screen while the app runs
+    // The brain's notes arrive as written (a done summary quoting the password).
+    let record = TaskRecord(id: "r", run: "s/1", title: "sign in", state: "done", started: Date(timeIntervalSince1970: 0),
+                            mode: "background", notes: ["signed in with \(values[0])"], steps: steps)
+    // The instant `type hello world`: the request is itself the typed value.
+    let instant = TaskRecord(id: "i", run: "s/2", title: "type hello world", state: "done", started: Date(timeIntervalSince1970: 0),
+                             mode: "background", notes: ["instant: type \"hello world\""],
+                             steps: [Step(id: "c_5", line: "type \"hello world\"", text: "Typed \"hello world\"", status: .done)])
+    let data = try #require(HistoryStore.encoded([record, instant], session: "s"))
+    let saved = String(decoding: data, as: UTF8.self)
+    for v in values + ["hello world"] { #expect(!saved.contains(v)) }
+    let back = try JSONDecoder().decode([TaskRecord].self, from: data)
+    #expect(back[0].steps.map(\.line) == ["type [typed 14 chars]", "type #4 [typed 19 chars]", "type [typed 13 chars]", "click 10 10"])
+    #expect(back[0].steps.map(\.text).prefix(3) == ["Typed 14 chars", "Typed 19 chars", "Typed 13 chars"])
+    #expect(back[0].notes == ["signed in with [typed 14 chars]"])
+    #expect(back[0].title == "sign in" && !back[0].titleIsRedacted)
+    #expect(back[1].title == "type [typed 11 chars]" && back[1].titleIsRedacted)  // Replay is off for it
+}
+
+@Test func aTitleThatOnlyMentionsATypedValueStaysAsAsked() throws {
+    // The request is not itself typing: kept whole, so Replay runs it again.
+    let title = "email Priya: lunch with Priya at noon is confirmed"
+    let record = TaskRecord(id: "r", run: "s/1", title: title, state: "done", started: Date(timeIntervalSince1970: 0),
+                            mode: "background", steps: [Step(id: "c_1", line: "type \"lunch with Priya at noon\"", text: "", status: .done)])
+    let back = try JSONDecoder().decode([TaskRecord].self, from: try #require(HistoryStore.encoded([record], session: "s")))
+    #expect(back[0].title == title && !back[0].titleIsRedacted)
+}

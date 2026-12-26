@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from ..commands import model_space
 from ..config import _is_loopback
-from ..redact import redact
+from ..redact import redact_provider_text
 from ._http import sse_json
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
@@ -18,6 +18,13 @@ OLLAMA_PORT = 11434
 # reads `think`. Ollama ignores fields it does not know, so both are sent and
 # whichever this Ollama version reads takes effect.
 OLLAMA_THINK_OFF = {"reasoning_effort": "none", "think": False}
+
+
+def _requires_unit_temperature(model: str) -> bool:
+    # Moonshot's Kimi models (kimi-k2.5 and later, also as moonshotai/kimi-*
+    # on OpenRouter) answer HTTP 400 "only 1 is allowed" to any other value.
+    leaf = model.rsplit("/", 1)[-1].lower()
+    return leaf.startswith("kimi-")
 
 
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
@@ -35,7 +42,7 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         "messages": out,
         "stream": True,
         "max_tokens": max_tokens,
-        "temperature": 0.2,
+        "temperature": 1 if _requires_unit_temperature(model) else 0.2,
         "stream_options": {"include_usage": True},
     }
 
@@ -46,20 +53,27 @@ class OpenAICompatibleProvider:
     vendor = "openai-compatible"
 
     def __init__(
-        self, model: str, api_key: str | None, base_url: str, vendor: str | None = None, think_off: bool = False
+        self,
+        model: str,
+        api_key: str | None,
+        base_url: str,
+        vendor: str | None = None,
+        think_off: bool = False,
+        reasoning_effort: str = "",
     ):
         if vendor:
             self.vendor = vendor
         # Ollama thinking models spend seconds thinking before the first
         # command line; off unless config keeps it on (is_ollama, create).
         self.think_off = think_off
+        # Config reasoning_effort, only from create() below: the OpenRouter,
+        # DeepSeek and Vercel subclasses build their own and never send it.
+        self.reasoning_effort = reasoning_effort.strip()
         self.model = model
         self.name = f"{self.vendor}:{model}"
         self._key = api_key
         self.base_url = base_url
         self.timing = StreamTiming()
-        # One endpoint, many vendors' models: Gemini models (e.g. OpenRouter's
-        # google/gemini-*) point on a 0-1000 grid, the rest in pixels.
         self.coordinate_space = model_space(model)
 
     def headers(self) -> dict[str, str]:
@@ -72,6 +86,8 @@ class OpenAICompatibleProvider:
         p = build_payload(self.model, messages, images, max_tokens)
         if self.think_off:
             p.update(OLLAMA_THINK_OFF)
+        elif self.reasoning_effort:
+            p["reasoning_effort"] = self.reasoning_effort
         return p
 
     async def stream(
@@ -91,16 +107,19 @@ class OpenAICompatibleProvider:
             payload=self.payload(messages, images, max_tokens),
             timing=self.timing,
             base_url=self.base_url,
+            model_spec=self.name,
         ):
             if "error" in ev:
                 err = ev["error"]
                 msg = err.get("message", "") if isinstance(err, dict) else str(err)
-                raise ProviderError(f"{self.vendor} error: {redact(msg)[:200]}")
+                raise ProviderError(f"{self.vendor} error: {redact_provider_text(msg)[:200]}")
             for choice in ev.get("choices") or []:
                 text = (choice.get("delta") or {}).get("content")
                 if text:
                     self.timing.mark_token()
                     yield text
+                if choice.get("finish_reason") == "length":
+                    self.timing.truncated = True
             usage = ev.get("usage")
             if usage:
                 self.timing.input_tokens = usage.get("prompt_tokens")
@@ -123,4 +142,11 @@ def create(model: str, config, vendor: str = "openai-compatible") -> OpenAICompa
     key_vendor = vendor if vendor in config.key_envs else "openai-compatible"
     base_url = config.base_url(vendor)
     think_off = is_ollama(vendor, base_url) and not config.ollama_think(model)
-    return OpenAICompatibleProvider(model, config.api_key(key_vendor), base_url, vendor=vendor, think_off=think_off)
+    return OpenAICompatibleProvider(
+        model,
+        config.api_key(key_vendor),
+        base_url,
+        vendor=vendor,
+        think_off=think_off,
+        reasoning_effort=config.reasoning_effort,
+    )

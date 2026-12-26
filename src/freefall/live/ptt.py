@@ -582,7 +582,8 @@ class PttBackend:
         self.waiting[call_id] = done = asyncio.get_running_loop().create_future()
         self.out.put_nowait(LiveEvent("tool_call", call_id=call_id, name=name, args=args))
         try:
-            result = await asyncio.wait_for(done, 90)
+            async with asyncio.timeout(90):
+                result = await done
         finally:
             self.waiting.pop(call_id, None)
         if name in ("act", "open", "draw", "web_task", "send_to_phone", "ask_hermes") or (

@@ -13,7 +13,42 @@ from uuid import uuid4
 
 import httpx
 
+from ..providers._http import client
+from .base import MalformedDecision
 from .structured import answers, levels, validate
+
+DECIDE_TIMEOUT = httpx.Timeout(30.0)  # as before, for every phase of the call
+
+
+def systemone_questions(questions):
+    items = {}
+    for q in questions:
+        item = {"instructions": q.instructions, "type": q.kind}
+        if q.kind == "predicate":
+            item["type"] = "noul"
+        elif q.kind == "choice":
+            item["criteria"] = {option: option for option in q.options}
+        else:
+            item["criteria"] = levels(q)
+        items[q.name] = item
+    return items
+
+
+def systemone_answers(questions, reply, backend, start):
+    """Answers from a System One reply; MalformedDecision when it is malformed."""
+    table = reply.get("answers") if isinstance(reply, dict) else None
+    if not isinstance(table, dict):
+        raise MalformedDecision("System One reply has no answers object")
+    rows = []
+    for name, row in table.items():
+        if not isinstance(row, dict):
+            raise MalformedDecision("Invalid decision answer")
+        if row.get("type") == "noul":
+            if "noul" not in row:
+                raise MalformedDecision("Missing noul in decision answer")
+            row = {"type": "predicate", "probability": row["noul"]}
+        rows.append(dict(row, name=name))
+    return answers(questions, rows, backend, start)
 
 
 class JevDecider:
@@ -31,18 +66,8 @@ class JevDecider:
         validate(questions)
         key = self.api_key or os.environ["OPENROUTER_API_KEY" if self.openrouter else "TYPESAFE_API_KEY"]
         start = perf_counter()
-        items = {}
-        for q in questions:
-            item = {"instructions": q.instructions, "type": q.kind}
-            if q.kind == "predicate":
-                item["type"] = "noul"
-            elif q.kind == "choice":
-                item["criteria"] = {option: option for option in q.options}
-            else:
-                item["criteria"] = levels(q)
-            items[q.name] = item
         evidence = {"text": text, "context": state or {}}
-        body = {"model": self.model, "state": evidence, "questions": items}
+        body = {"model": self.model, "state": evidence, "questions": systemone_questions(questions)}
         path = "systemone"
         if self.openrouter:
             # OpenRouter takes inline image parts in a `state` array.
@@ -65,19 +90,20 @@ class JevDecider:
             }
             evidence["frames"] = list(assets)
             body["assets"] = assets
-        async with httpx.AsyncClient(timeout=30) as client:
-            response = await client.post(
-                f"{self.base_url}/{path}",
-                json=body,
-                headers={"Authorization": f"Bearer {key}"},
-            )
-            response.raise_for_status()
-            rows = []
-            for name, row in response.json()["answers"].items():
-                if row["type"] == "noul":
-                    row = {"type": "predicate", "probability": row["noul"]}
-                rows.append(dict(row, name=name))
-            return answers(questions, rows, self.name, start)
+        headers = {"Authorization": f"Bearer {key}"}
+        if images and not self.openrouter:
+            headers["TypeSafe-Danger-Zone-Images"] = "true"
+        # The pooled client of this base URL, so each decision after the
+        # first (or after the session's warm-up) skips a new TLS setup.
+        response = await client(self.base_url).post(
+            f"{self.base_url}/{path}", json=body, headers=headers, timeout=DECIDE_TIMEOUT
+        )
+        response.raise_for_status()
+        try:
+            reply = response.json()
+        except ValueError:
+            raise MalformedDecision("System One reply is not JSON") from None
+        return systemone_answers(questions, reply, self.name, start)
 
 
 def create(model, config):

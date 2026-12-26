@@ -39,10 +39,10 @@ jobs:
 """
 
 
-def problems_of(gate, tmp_path, text):
+def problems_of(gate, tmp_path, text, name="w.yml"):
     wf = tmp_path / ".github" / "workflows"
     wf.mkdir(parents=True, exist_ok=True)
-    path = wf / "w.yml"
+    path = wf / name
     path.write_text(text)
     gate.ROOT = tmp_path
     try:
@@ -69,6 +69,32 @@ def test_a_clean_workflow_passes(gate, tmp_path):
 def test_each_policy_rule_is_enforced(gate, tmp_path, change, expected):
     problems = problems_of(gate, tmp_path, GOOD.replace(*change))
     assert any(expected in p for p in problems), problems
+
+
+PR_TARGET = GOOD.replace("  pull_request:", "  pull_request_target:  # zizmor: ignore[dangerous-triggers]")
+
+
+def test_only_the_pr_quality_workflow_may_use_pull_request_target(gate, tmp_path):
+    assert problems_of(gate, tmp_path, PR_TARGET, "pr-quality.yml") == []
+    assert any("pull_request_target is not allowed" in p for p in problems_of(gate, tmp_path, PR_TARGET, "ci.yml"))
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n",
+        "        with:\n          ref: refs/pull/1/merge\n",
+        "        with:\n          repository: ${{ github.event.pull_request.head.repo.full_name }}\n",
+        "      - run: git fetch origin ${{ github.head_ref }}\n",
+    ],
+)
+def test_the_pr_quality_workflow_may_never_check_out_the_pull_request(gate, tmp_path, line):
+    text = PR_TARGET.replace("  # v7.0.1\n", "  # v7.0.1\n" + line)
+    assert any("may not check out" in p for p in problems_of(gate, tmp_path, text, "pr-quality.yml"))
+
+
+def test_the_real_pr_quality_workflow_passes_the_policy(gate):
+    assert gate.workflow_problems(ROOT / ".github" / "workflows" / "pr-quality.yml") == []
 
 
 def test_local_actions_need_no_pin(gate, tmp_path):
@@ -143,7 +169,7 @@ def test_release_fills_the_cask_version_and_sha256():
 def test_the_real_cask_can_be_filled():
     cask = ROOT / "packaging" / "homebrew" / "freefall.rb"
     if not cask.is_file():
-        pytest.skip("no cask in this tree (the public export has none)")
+        pytest.skip("no Homebrew cask in this tree")
     out = load_script("fill_cask").fill(cask.read_text(), "1.2.3", "cd" * 32)
     assert 'version "1.2.3"' in out and "0" * 64 not in out
 
@@ -163,3 +189,12 @@ def test_windows_skip_list_names_only_tests_that_exist():
         if name not in names:
             missing.append(node_id)
     assert missing == []
+
+
+@pytest.mark.parametrize("key", ["  a:  # the only job\n", "  a :\n"])
+def test_a_job_key_written_plainly_still_needs_a_timeout(gate, tmp_path, key):
+    """YAML lets a job key carry a comment or a space before the colon. The gate
+    must still see the job, or a missing timeout hides behind that spelling."""
+    text = GOOD.replace("  a:\n", key).replace("    timeout-minutes: 5\n", "")
+    problems = problems_of(gate, tmp_path, text)
+    assert any("job a has no timeout-minutes" in p for p in problems), problems

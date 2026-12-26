@@ -97,7 +97,8 @@ async def _run(args: list[str], text: str) -> tuple[int, str, str]:
         start_new_session=True,
     )
     try:
-        out, err = await asyncio.wait_for(proc.communicate(text.encode()), TIMEOUT_S)
+        async with asyncio.timeout(TIMEOUT_S):
+            out, err = await proc.communicate(text.encode())
     except BaseException:  # too long, or the user stopped it
         with suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGTERM)

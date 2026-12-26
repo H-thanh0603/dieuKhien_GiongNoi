@@ -398,7 +398,10 @@ def pick_release(releases: list, current: tuple[int, int, int]) -> dict | None:
         v = tag_version(r.get("tag_name") if isinstance(r.get("tag_name"), str) else "")
         if v is None or v <= best_v:
             continue
-        names = {a.get("name") for a in r.get("assets") or [] if isinstance(a, dict)}
+        assets = r.get("assets")
+        if not isinstance(assets, list):
+            continue
+        names = {a["name"] for a in assets if isinstance(a, dict) and isinstance(a.get("name"), str)}
         if MANIFEST_NAME in names and SIGNATURE_NAME in names:
             best, best_v = r, v
     return best
@@ -556,7 +559,13 @@ def cmd_update(args) -> int:
     if as_json:
         print(json.dumps(out, sort_keys=True))
     else:
-        print(out.get("error") or out.get("message") or _sentence(out))
+        message = out.get("error") or out.get("message") or _sentence(out)
+        try:
+            print(message)
+        except UnicodeEncodeError:
+            # A Windows pipe may not represent every character in the download path.
+            encoding = sys.stdout.encoding
+            print(message.encode(encoding, errors="backslashreplace").decode(encoding))
     return 1 if out["status"] == "error" else 0
 
 

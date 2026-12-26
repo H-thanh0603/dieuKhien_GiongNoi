@@ -151,10 +151,11 @@ class FakeEar:
 def test_the_local_transcript_goes_along_with_the_audio(monkeypatch, tmp_path):
     api = FakeApi(ptt.OTHER, turns=[[{"text": "Dạ."}]])
     heard = []
-    run(api, monkeypatch, tmp_path, ear=FakeEar("mở telegram"), heard=heard)
-    assert heard == ["mở telegram"]
-    assert [p["type"] for p in api.input] == ["audio", "text"] and api.input[1]["text"] == "mở telegram"
-    assert "mở telegram" in api.bodies[0]["contents"][0]["parts"][-1]["text"]
+    said = "mở telegram của Nam"  # more than a known command: it goes to the models
+    run(api, monkeypatch, tmp_path, ear=FakeEar(said), heard=heard)
+    assert heard == [said]
+    assert [p["type"] for p in api.input] == ["audio", "text"] and api.input[1]["text"] == said
+    assert said in api.bodies[0]["contents"][0]["parts"][-1]["text"]
     assert "telegram" not in (tmp_path / "freefall-live/ptt.jsonl").read_text()  # no words in the log
 
 

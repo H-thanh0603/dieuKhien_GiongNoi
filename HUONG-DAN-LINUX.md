@@ -132,6 +132,35 @@ web" để dừng. Mỗi việc ngắn tốn khoảng $0,01–0,02 và mất ch�
 Tên riêng hay bị nghe sai thì thêm vào `~/.config/freefall/hotwords.txt`, mỗi
 dòng một từ.
 
+### Lệnh chạy ngay, không hỏi Google
+
+Cần tai tại máy. Máy nghe ra **đúng nguyên câu** của một lệnh vô hại ("cuộn
+xuống", "toàn màn hình", "mở YouTube"...) thì chạy luôn. Thêm hay bớt một chữ
+("đừng cuộn xuống") thì đi đường cũ. "Đóng tab" luôn đi đường cũ. Danh sách câu
+ở `src/freefall/live/shortcuts.py`. Máy bạn hay nghe một câu thành chữ khác thì
+thêm chữ đó vào `commands.json`:
+
+```json
+[{"id": "scroll_down", "phrases": ["vụn xuống"]}]
+```
+
+Tắt: `FREEFALL_PTT_LOCAL=0`.
+
+### Việc được nhớ
+
+Một câu không cần nhìn màn hình (ví dụ "tìm ... trên YouTube") dẫn tới cùng một
+việc **hai lần** thì lần thứ ba chạy lại ngay, không hỏi Google. Chỉ nhớ mở trang
+hoặc ứng dụng và vài phím vô hại, không nhớ bấm chuột, gõ chữ, Enter. Làm sai thì
+nói "quên lệnh đó". Câu nói được lưu ở `~/.local/state/freefall-live/learned.json`
+(chỉ bạn đọc được); xóa file là quên hết. Tắt: `FREEFALL_PTT_LEARN=0`.
+
+### Ảnh màn hình
+
+Câu bắt đầu bằng "gõ", "tìm", "mở"... và không chỉ vào thứ đang hiện thì model
+làm mà chưa xem màn hình, cần thì nó tự xin. Bước kiểm tra cửa sổ sau khi mở vẫn
+có thể gửi ảnh. Ảnh gửi ở độ phân giải vừa (khoảng 530 token thay vì 1100); model
+đọc sai chữ nhỏ thì đặt `FREEFALL_PTT_MEDIA_RESOLUTION=MEDIA_RESOLUTION_HIGH`.
+
 ## 6. Bấm theo tên
 
 ### Trên trang web (Chrome)

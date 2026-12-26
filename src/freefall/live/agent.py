@@ -508,6 +508,8 @@ class LiveAgent:
             tools = [*TOOLS, ToolSpec(OPEN_TOOL.name, described, OPEN_TOOL.parameters)]
         if not _delegates():
             tools = [t for t in tools if t.name != "task"]
+        if hasattr(self.backend, "acting"):  # push-to-talk remembers only what was really done
+            self.backend.acting = lambda: self.s.mode == "drive"
         await self.backend.connect(live_prompt(platform, self.speak), tools)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [

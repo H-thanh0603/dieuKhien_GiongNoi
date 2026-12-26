@@ -508,7 +508,7 @@ def build(extra: list[str]):
                 else:
                     for shown, piece in parts(text) if kind == "machine" else [(kind, text)]:
                         self.add(shown, piece)
-                    if self.ready and kind in ("machine", "done", "error") and not text.endswith("đang xem màn hình"):
+                    if self.ready and kind in ("machine", "done", "error") and not text.endswith(("đang xem màn hình", "… đang làm")):
                         self.show_state("ready")
             return False
 

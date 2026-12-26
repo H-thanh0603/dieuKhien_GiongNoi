@@ -28,14 +28,14 @@ import unicodedata
 import wave
 from collections import deque
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, AsyncIterator, Sequence
+from typing import Any, AsyncIterator, Callable, Sequence
 
 import httpx
 
 from ..types import Frame, ToolSpec
-from . import appclick, hermes, page, phone, remote, speak, web_task
+from . import appclick, hermes, page, phone, remote, shortcuts, speak, web_task
 from . import ear as local_ear
 from .base import PRICES, LiveEvent, Usage
 
@@ -106,6 +106,20 @@ WEB_RULE = (
     "\nWhen one address is not the whole job on a website (search and then play or open a result, look something up "
     "and answer, fill in a form), call web_task once and nothing else: not open, act or find."
 )
+LOOK = ToolSpec(
+    "look_at_screen",
+    "Get a picture of the screen as it is now.",
+    {"type": "object", "properties": {}},
+)
+UNSEEN = (
+    " You are not shown the screen for this request. Do it with the tools if the words say enough; if doing it "
+    "right needs seeing the screen, call look_at_screen first and nothing else."
+)
+NEXT_UNSEEN = (
+    "If the request is fully done, call nothing and write nothing. Otherwise do only what is left and never repeat "
+    "a step; call look_at_screen if you need to see the screen. Never say that something worked."
+)
+OLD_SCREEN = {"text": "(an earlier picture of the screen, left out)"}
 NEXT = (
     "Above: the screen now. If the request is fully done, call nothing and write nothing. Otherwise do only what "
     "is left and never repeat a step. Never say that something worked; use say only to ask the user a question."
@@ -124,6 +138,7 @@ class Command:
     # or "" for whatever is in front.
     window: str = ""
     page: bool = False  # click something on the web page, named by the user
+    phrases: tuple[str, ...] = ()  # whole sentences that need no model (shortcuts.py)
 
 
 def _keys(id: str, say: str, when: str, *keys: str, sure: float = SURE, window: str = "youtube") -> Command:
@@ -171,6 +186,7 @@ COMMANDS = (
     Command("stop_web", "dừng việc trên web", "stop the job being done on a website in Freefall's browser", sure=0.6),
     Command("stop_hermes", "dừng việc của Hermes", "stop or cancel the job Hermes is doing", sure=0.6),
 )
+COMMANDS = tuple(replace(c, phrases=shortcuts.PHRASES.get(c.id, ())) for c in COMMANDS)
 OTHER = "other_request"
 NOT_A_COMMAND = "not_a_command"
 FALLBACKS = {
@@ -188,13 +204,19 @@ INSTRUCTIONS = (
 def load_commands(path: str | None = None) -> dict[str, Command]:
     """The built-in commands plus the user's own, from a JSON list of
     {"id", "say", "when", "keys": [...]} or {..., "open": "app or https URL"}.
-    Keys may name their "window": youtube, browser or this_browser."""
+    Keys may name their "window": youtube, browser or this_browser. With
+    "phrases": [...] those exact sentences run it without asking a model. An
+    entry with only "id" and "phrases" adds sentences to a built-in command."""
     commands = {c.id: c for c in COMMANDS}
     path = path or os.environ.get("FREEFALL_PTT_COMMANDS")
     if not path or not Path(path).expanduser().is_file():
         return commands
     try:
         for item in json.loads(Path(path).expanduser().read_text()):
+            if set(item) == {"id", "phrases"} and item["id"] in commands and isinstance(item["phrases"], list):
+                old = commands[item["id"]]
+                commands[old.id] = replace(old, phrases=(*old.phrases, *map(str, item["phrases"])))
+                continue
             id, say, when = str(item["id"]), str(item["say"]), str(item["when"])
             if id in FALLBACKS:
                 raise ValueError(f"{id} is reserved")
@@ -204,7 +226,12 @@ def load_commands(path: str | None = None) -> dict[str, Command]:
                 raise ValueError(f"{id}: give keys or open")
             window = str(item.get("window") or "")
             sure = float(item.get("sure", SURE))
-            commands[id] = Command(id, say, when, keys=keys, open=target, sure=sure, window=window)
+            said = item.get("phrases") or []
+            if not isinstance(said, list):
+                raise ValueError(f"{id}: phrases must be a list")
+            commands[id] = Command(
+                id, say, when, keys=keys, open=target, sure=sure, window=window, phrases=tuple(map(str, said))
+            )
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         print(f"   [live] bỏ qua {path}: {exc}", file=sys.stderr, flush=True)
     return commands
@@ -317,6 +344,8 @@ class PttBackend:
         self.history: deque[tuple[float, str]] = deque(maxlen=HISTORY)
         self.listener: Any = None
         self.outside = False  # this request came from another program
+        self.learned = shortcuts.Learned()
+        self.acting: Callable[[], bool] = lambda: True  # the agent says False in a dry run
         self.pending: tuple[str, float] | None = None  # a job for Hermes, not yet confirmed
         self.worker: asyncio.Task | None = None
 
@@ -436,6 +465,12 @@ class PttBackend:
         if self.pending is not None and not self.outside:
             if await self._confirmed(kind, words if kind == "audio" else data, block, seconds, started):
                 return
+        said = words if kind == "audio" else data
+        if said and shortcuts.plain(said) in shortcuts.FORGET:
+            self._log(seconds, "forget", 1, time.monotonic() - started, "local")
+            done = self.learned.forget()
+            self._show("đã quên lệnh vừa nhớ" if done else "không có lệnh nào vừa nhớ")
+            return
         choice, confidence = OTHER, 0.0
         offered = self.commands
         if not (page.available() or appclick.available()):
@@ -444,6 +479,15 @@ class PttBackend:
             offered = {id: c for id, c in offered.items() if id != "stop_web"}
         if not hermes.available():
             offered = {id: c for id, c in offered.items() if id != "stop_hermes"}
+        if said and (known := shortcuts.match(said, offered)):
+            self._log(seconds, known.id, 1, time.monotonic() - started, "local")
+            self._show(f"⚡ {known.say}")
+            await self._run(known)
+            return
+        if said and not self.outside and (calls := self.learned.recall(said)):
+            self._log(seconds, "learned", 1, time.monotonic() - started, "learned")
+            await self._replay(said, calls)
+            return
         try:
             choice, confidence, used = await self.api.decide(self.model, block, offered)
             self._decided(kind, used)
@@ -464,30 +508,52 @@ class PttBackend:
                 if not await self._click_on_page(kind, block):
                     self._show("… đang xem màn hình")
                     await self._helper(kind, data, words)
-            elif command.id in ("stop_web", "stop_hermes"):
-                tool = "web_task" if command.id == "stop_web" else "ask_hermes"
-                result = await self._call(tool, {"stop": True})
-                if not result.get("ok", True):
-                    self._show(str(result.get("error") or ""))
-            elif command.open:
-                await self._call("open", {"name": command.open})
             else:
-                args = {"lines": list(command.keys)}
-                if command.window:
-                    args["window"] = command.window
-                result = await self._call("act", args)
-                if not result.get("ok", True):
-                    self._show(f"✗ chưa làm được: {str(result.get('error') or '')[:120]}")
-                    self.aloud.append("Chưa làm được.")
+                await self._run(command)
         else:
-            self._show("… đang xem màn hình")
-            await self._helper(kind, data, words)
+            unseen = bool(said) and shortcuts.needs_no_screen(said)
+            self._show("… đang làm" if unseen else "… đang xem màn hình")
+            await self._helper(kind, data, words, unseen)
+
+    async def _run(self, command: Command) -> None:
+        """A command of the list, whoever picked it."""
+        if command.id in ("stop_web", "stop_hermes"):
+            tool = "web_task" if command.id == "stop_web" else "ask_hermes"
+            result = await self._call(tool, {"stop": True})
+            if not result.get("ok", True):
+                self._show(str(result.get("error") or ""))
+        elif command.open:
+            await self._call("open", {"name": command.open})
+        elif command.keys:
+            args = {"lines": list(command.keys)}
+            if command.window:
+                args["window"] = command.window
+            result = await self._call("act", args)
+            if not result.get("ok", True):
+                self._show(f"✗ chưa làm được: {str(result.get('error') or '')[:120]}")
+                self.aloud.append("Chưa làm được.")
+
+    async def _replay(self, said: str, calls: list[tuple[str, dict]]) -> None:
+        what = ", ".join(str(a.get("name") or "; ".join(a.get("lines") or [])) for _, a in calls)
+        self._show(f"⚡ (đã nhớ) {what[:120]}")
+        for name, args in calls:
+            result = await self._call(name, args)
+            if not result.get("ok", True):
+                # Not handed on to the models: a part of it may already have happened.
+                if self.acting():  # a dry run refuses on purpose
+                    self.learned.forget(said)
+                    self._show("✗ chưa làm được, đã quên lệnh này: nói lại để làm theo cách thường")
+                else:
+                    self._show("(chạy thử) không làm thật")
+                    return
+                self.aloud.append("Chưa làm được.")
+                return
 
     def _remember(self) -> None:
         """One line of history for the helper: no noise, nothing from Hermes."""
         if (self.row or {}).get("outcome") == "ignored":
             return
-        did = "; ".join(s for s in self.said if not s.endswith("đang xem màn hình"))
+        did = "; ".join(s for s in self.said if not s.endswith(("đang xem màn hình", "… đang làm")))
         if self.heard or did:
             self.history.append((time.monotonic(), f"- “{self.heard[:200] or '(bằng giọng nói)'}” → {did[:300]}"))
 
@@ -599,16 +665,18 @@ class PttBackend:
                 self._show("⚠ màn hình không đổi, có thể lệnh chưa có tác dụng")
         return result
 
-    async def _helper(self, kind: str, data: Any, words: str = "") -> None:
-        parts = [*self._earlier(), *self._screen()]
+    async def _helper(self, kind: str, data: Any, words: str = "", unseen: bool = False) -> None:
+        parts = [*self._earlier(), *([] if unseen else self._screen())]
+        above = "" if unseen else "Above: the screen now. "
         if kind == "audio":
             parts.append({"inlineData": {"mimeType": "audio/wav", "data": base64.b64encode(data).decode()}})
             heard = f' A local recogniser wrote it as "{words}"; it may be wrong.' if words else ""
-            parts.append(
-                {"text": f"Above: the screen now, then the user's spoken request.{heard} Do it with the tools."}
-            )
+            said = "the user's spoken request" if unseen else "then the user's spoken request"
+            parts.append({"text": f"{above}Above: {said}.{heard} Do it with the tools.{UNSEEN if unseen else ''}"})
         else:
-            parts.append({"text": f"Above: the screen now. The user typed: {data}"})
+            parts.append({"text": f"{above}The user typed: {data}{UNSEEN if unseen else ''}"})
+        done: list[tuple[str, dict]] = []  # what was run, to remember it
+        keep = unseen and not self.outside and self.acting()  # only what needed no screen
         contents = [{"role": "user", "parts": parts}]
         asking = hermes.available() and not self.outside
         system = self.system + (WEB_RULE if web_task.available() else "") + (HERMES_RULE if asking else "")
@@ -619,19 +687,24 @@ class PttBackend:
                 *([WEB_TASK] if web_task.available() else []),
                 *([SEND_PHONE] if phone.available() else []),
                 *([ASK_HERMES] if asking else []),
+                *([LOOK] if unseen else []),
             ]
         ]
+        config: dict[str, Any] = {"thinkingConfig": {"thinkingLevel": "minimal"}}
+        # A screenshot costs half as many tokens at medium as at the default, high.
+        if resolution := os.environ.get("FREEFALL_PTT_MEDIA_RESOLUTION", "MEDIA_RESOLUTION_MEDIUM"):
+            config["mediaResolution"] = resolution
         failed = False
-        for _ in range(4):  # steps of one request
+        for _ in range(5 if unseen else 4):  # steps of one request; one more for asking to see
             body = {
                 "systemInstruction": {"parts": [{"text": system}]},
                 "contents": contents,
                 "tools": [{"functionDeclarations": declarations}],
-                "generationConfig": {"thinkingConfig": {"thinkingLevel": "minimal"}},
+                "generationConfig": config,
             }
             content = await self._generate(body)
             contents.append(content)  # verbatim: it carries the thought signatures
-            results, moved, looked, broke = [], False, False, False
+            results, moved, looked, broke, show = [], False, False, False, False
             for part in content.get("parts") or []:
                 # After a failure a small model may claim it worked: show none of its words.
                 if part.get("text") and not part.get("thought") and not failed:
@@ -641,6 +714,14 @@ class PttBackend:
                 if not call:
                     continue
                 name = call.get("name", "")
+                if name == LOOK.name:  # ours: nothing runs, the picture goes along below
+                    show, unseen, keep = True, False, False
+                    seen = {"ok": True} if self.frame else {"ok": False, "error": "no picture of the screen yet"}
+                    reply = {"name": name, "response": seen}
+                    if call.get("id"):
+                        reply["id"] = call["id"]
+                    results.append({"functionResponse": reply})
+                    continue
                 if name == "ask_hermes":  # nothing runs until the user says so
                     self._offer(str((call.get("args") or {}).get("task") or "").strip())
                     return
@@ -648,6 +729,8 @@ class PttBackend:
                     result = {"ok": False, "error": "skipped"}
                 else:
                     result = await self._call(name, call.get("args") or {})
+                    done.append((name, call.get("args") or {}))
+                    keep = keep and bool(result.get("ok", True)) and (self.row or {}).get("outcome") != "unchanged"
                     if not result.get("ok", True):
                         # One more go at a badly written act line; nothing else is retried.
                         if name != "act" or failed:
@@ -661,13 +744,19 @@ class PttBackend:
                 if call.get("id"):
                     reply["id"] = call["id"]
                 results.append({"functionResponse": reply})
-            if not (moved or looked):
+            if not (moved or looked or show):
                 if failed and not broke:
                     self._show("✗ chưa làm được")
+                elif keep and not failed:
+                    self.learned.note(words if kind == "audio" else data, done)
                 return
             if moved:
                 await asyncio.sleep(SETTLE_S)
+            if show or (moved and not unseen):
+                _drop_screens(contents)  # only the newest picture is paid for again
                 results += [*self._screen(), {"text": NEXT}]
+            elif moved:
+                results += [{"text": NEXT_UNSEEN}]
             contents.append({"role": "user", "parts": results})
 
     def _screen(self) -> list[dict]:
@@ -714,6 +803,16 @@ class PttBackend:
             state.mkdir(parents=True, exist_ok=True)
             with open(state / "ptt.jsonl", "a") as f:
                 f.write(json.dumps(row) + "\n")
+
+
+def _drop_screens(contents: list[dict]) -> None:
+    """Earlier screenshots out of the history. The model's own turns stay as they
+    are: they carry its thought signatures."""
+    for turn in contents:
+        if turn.get("role") == "user":
+            turn["parts"] = [
+                OLD_SCREEN if p.get("inlineData", {}).get("mimeType") == "image/jpeg" else p for p in turn["parts"]
+            ]
 
 
 def create(model: str, config, **_) -> PttBackend:

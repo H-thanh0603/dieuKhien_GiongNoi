@@ -8,6 +8,7 @@ and Linux: help wanted) on the public repo. Fix the cause, then delete the line.
 
 from __future__ import annotations
 
+import os
 import sys
 
 import pytest
@@ -18,6 +19,11 @@ from hang_guard import pytest_configure, pytest_enter_pdb, pytest_runtest_protoc
 # A test that runs over 2 minutes (or its timeout_s mark) stops the run with
 # every thread's traceback (tests/hang_guard.py).
 __all__ = ["pytest_configure", "pytest_enter_pdb", "pytest_runtest_protocol", "pytest_unconfigure"]
+
+# Ubuntu's default umask (0002) makes the stub programs and folders of the tests
+# writable by the group, and Freefall rightly refuses to run such a Codex CLI.
+if sys.platform != "win32":
+    os.umask(0o022)
 
 # Windows: asyncio's loopback TCP pairs close with a reset, so thousands of
 # event loops cannot use up the loopback ports (tests/loopback_pairs.py).

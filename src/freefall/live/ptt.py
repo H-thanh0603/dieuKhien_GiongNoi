@@ -540,11 +540,11 @@ class PttBackend:
             result = await self._call(name, args)
             if not result.get("ok", True):
                 # Not handed on to the models: a part of it may already have happened.
-                if self.acting():  # a dry run refuses on purpose
+                if self.acting() and not result.get("declined"):  # a dry run refuses on purpose
                     self.learned.forget(said)
                     self._show("✗ chưa làm được, đã quên lệnh này: nói lại để làm theo cách thường")
                 else:
-                    self._show("(chạy thử) không làm thật")
+                    self._show("bạn không đồng ý, không làm" if result.get("declined") else "(chạy thử) không làm thật")
                     return
                 self.aloud.append("Chưa làm được.")
                 return
@@ -648,7 +648,7 @@ class PttBackend:
         self.waiting[call_id] = done = asyncio.get_running_loop().create_future()
         self.out.put_nowait(LiveEvent("tool_call", call_id=call_id, name=name, args=args))
         try:
-            async with asyncio.timeout(90):
+            async with asyncio.timeout(180):  # it may be waiting for the user's yes
                 result = await done
         finally:
             self.waiting.pop(call_id, None)
@@ -733,7 +733,7 @@ class PttBackend:
                     keep = keep and bool(result.get("ok", True)) and (self.row or {}).get("outcome") != "unchanged"
                     if not result.get("ok", True):
                         # One more go at a badly written act line; nothing else is retried.
-                        if name != "act" or failed:
+                        if name != "act" or failed or result.get("declined"):  # a no is final
                             self._show(f"✗ chưa làm được ({name}: {str(result.get('error') or '')[:80]})")
                             self.aloud.append("Chưa làm được.")
                             return

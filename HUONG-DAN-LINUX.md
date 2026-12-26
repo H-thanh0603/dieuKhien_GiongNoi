@@ -188,12 +188,28 @@ Cần [Hermes Agent](https://github.com/NousResearch/hermes-agent) đã nối Te
   `/ff tạm dừng`, `/ff mở YouTube`. Lệnh `/ff` không qua model của Hermes;
   freefall vẫn dùng Gemini để hiểu lệnh. Nhắn
   bằng lời thường thì Hermes có thể tự dùng công cụ `freefall_command`.
+- Cổng nhận lệnh **mặc định tắt**. Bật bằng `export FREEFALL_REMOTE=1` trong
+  `~/.config/freefall/env.sh`, rồi mở lại Freefall. Khi bật, mọi chương trình chạy
+  bằng tài khoản của bạn đều gửi được lệnh.
 - Freefall phải đang bật trên máy. Lệnh đi qua một socket chỉ tài khoản của bạn
-  mở được (`$XDG_RUNTIME_DIR/freefall-cmd/`), không mở cổng mạng nào. Tắt bằng
-  `FREEFALL_REMOTE=0`.
+  mở được (`$XDG_RUNTIME_DIR/freefall-cmd/`), không mở cổng mạng nào.
 - Ai điều khiển được Telegram của bạn thì điều khiển được máy: hãy bật xác minh
   hai bước cho Telegram.
 - Trong terminal cũng dùng được: `freefall-cmd "cuộn xuống"`.
+
+### Hỏi lại trước khi làm
+
+Một cửa sổ "Freefall xin xác nhận" hiện ra, bạn bấm **Cho phép** hoặc **Từ chối**
+(không bấm gì thì là từ chối) trước khi:
+
+- bấm nút "OK", "Xác nhận", "Đồng ý", "Confirm", "I agree";
+- mở, gõ hoặc giao việc web có địa chỉ trang lạ. Trang quen: Google, YouTube,
+  Facebook, GitHub, Wikipedia, ChatGPT, Claude, Telegram... Thêm trang của bạn
+  vào `~/.config/freefall/known-sites.txt`, mỗi dòng một tên, ví dụ `vnexpress.net`.
+
+Chưa chặn được: nút chỉ có hình, hoặc được mô tả kiểu "nút màu xanh"; phím Enter
+trên hộp thoại; bấm một đường link trên trang dẫn sang trang lạ; việc web tự đi
+sang trang khác. Tắt việc hỏi bằng `FREEFALL_LIVE_ASK=0`.
 
 ### Nhờ Hermes (việc dài, nhắc lịch)
 

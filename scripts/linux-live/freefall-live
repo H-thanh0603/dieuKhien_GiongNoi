@@ -31,10 +31,14 @@ export FREEFALL_LIVE_USAGE="${FREEFALL_LIVE_USAGE:-1}"
 export FREEFALL_LIVE_LANGUAGE="${FREEFALL_LIVE_LANGUAGE:-Vietnamese}"
 export FREEFALL_LIVE_LANGUAGE_CODE="${FREEFALL_LIVE_LANGUAGE_CODE:-vi-VN,en-US}"
 export FREEFALL_LIVE_OPEN="${FREEFALL_LIVE_OPEN:-1}"
-# Gửi tin qua Telegram (nếu có Hermes Agent) và nhận lệnh từ chương trình khác của
-# chính bạn trên máy (freefall-cmd, plugin Hermes). Đặt 0 để tắt.
+# Gửi tin qua Telegram (nếu có Hermes Agent). Đặt 0 để tắt.
 export FREEFALL_TELEGRAM="${FREEFALL_TELEGRAM:-1}"
-export FREEFALL_REMOTE="${FREEFALL_REMOTE:-1}"
+# Nhận lệnh từ chương trình khác trên máy (freefall-cmd, plugin Hermes, /ff từ điện thoại).
+# Mặc định TẮT: mọi chương trình chạy bằng tài khoản của bạn đều gửi được lệnh. Đặt 1 để bật.
+export FREEFALL_REMOTE="${FREEFALL_REMOTE:-0}"
+# Hỏi lại trước khi bấm "OK", "Xác nhận", "Đồng ý" và trước khi đi tới trang lạ
+# (thêm trang quen vào ~/.config/freefall/known-sites.txt). Đặt 0 để tắt.
+export FREEFALL_LIVE_ASK="${FREEFALL_LIVE_ASK:-1}"
 # "Nhờ Hermes ...": giao việc dài, nhắc lịch cho Hermes Agent (hỏi lại trước khi
 # gửi). Đặt 0 để tắt. Muốn Hermes dùng model khác mặc định: ghi
 # FREEFALL_HERMES_MODEL và FREEFALL_HERMES_PROVIDER vào hermes.env.

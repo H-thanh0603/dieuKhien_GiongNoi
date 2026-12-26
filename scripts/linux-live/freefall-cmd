@@ -21,7 +21,7 @@ def main(argv: list[str]) -> int:
     try:
         print(remote.ask(text))
     except (OSError, ValueError, KeyError):
-        print("Freefall chưa bật trên máy. Mở ứng dụng “Freefall giọng nói” rồi thử lại.")
+        print("Không gửi được: Freefall chưa bật, hoặc cổng nhận lệnh đang tắt (mở bằng FREEFALL_REMOTE=1).")
         return 1
     return 0
 

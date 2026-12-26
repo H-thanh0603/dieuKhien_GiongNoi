@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import time
+import uuid
 from dataclasses import dataclass, field
 from io import BytesIO
 from typing import Any
@@ -34,7 +35,7 @@ from ..decide.base import Question
 from ..decide.local import risky
 from ..platforms import resolve_platform
 from ..types import Frame, Message, ToolSpec
-from . import appclick, desktop, hermes, phone, speak, web_task
+from . import appclick, desktop, guard, hermes, phone, speak, web_task
 from . import page as webpage
 from .gate import SpeechGate
 from .limit import Spend
@@ -228,6 +229,8 @@ REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
 # word right after it: `point "instruction"` is text and stays verbatim.
 REF_VERBS = POINTER | {"point"}
 RAW_TOLERANCE_PX = 16
+# What a tool answers when the user says no in the confirmation window.
+DECLINED = "người dùng không đồng ý, không làm. Do not retry or find another way."
 
 
 @dataclass
@@ -481,6 +484,7 @@ class LiveAgent:
         # Bumped when an act or draw line is denied. A call queued behind the
         # denied one (waiting on act_lock) sees it change and does not run.
         self.denials = 0
+        self.aimed: list[str] = []  # what the act line being resolved lands on, in words
         self.last_act_t: float | None = None
         self.utterances = 0  # requests begun, spoken or typed
         self.toggled: tuple[int, tuple[str, ...], float] | None = None
@@ -958,6 +962,7 @@ class LiveAgent:
                     f = self.refs.get(m.group(3))
                     if f is None:
                         return None, f"unknown ref {m.group(3)}"
+                self.aimed += [desc or "", f.label]  # what the line lands on, in words
                 parts.append(f"{f.x} {f.y}")
                 pos = m.end()
             parts.append(resolved[pos:])
@@ -1025,9 +1030,13 @@ class LiveAgent:
                 for line in batch:
                     if self.closed:
                         return {"ok": False, "done": done, "error": "stopped: Live is off"}
+                    self.aimed = []
                     resolved, err = await self._resolve_line(line.strip())
                     if err:
                         return {"ok": False, "done": done, "error": err}
+                    if guard.on() and self.s.mode == "drive" and not await self._line_agreed(line.strip()):
+                        self.denials += 1
+                        return {"ok": False, "done": done, "error": DECLINED, "declined": True}
                     out = await self.s.live_act([resolved])
                     status = out[-1] if out else "no result"
                     done.append(status)
@@ -1041,6 +1050,31 @@ class LiveAgent:
             if before is not None and not await _moved(self.s.ring, before):
                 return {"ok": True, "done": done, "unchanged": True}
         return {"ok": True, "done": done}
+
+    async def _agreed(self, what: str) -> bool:
+        """The user's own yes, in the client's confirmation window. No answer is a no."""
+        key = uuid.uuid4().hex
+        answer = await self.s.request(
+            key,
+            "confirm.request",
+            60,
+            confirm_id=key,
+            cmd_id=getattr(self.s, "cmd_id", None),
+            summary=what,
+            countdown_s=60,
+        )
+        return answer is True
+
+    async def _line_agreed(self, line: str) -> bool:
+        """True when this act line needs no question, or the user said yes to it."""
+        m = _VERB.match(line)
+        verb = VERB_ALIASES.get(m.group(1).lower(), m.group(1).lower()) if m else ""
+        if verb in {"click", "double", "drag"}:
+            if label := next((a for a in self.aimed if guard.yes_button(a)), None):
+                return await self._agreed(f"Bấm nút “{label[:80]}”?")
+        if host := guard.typed_stranger(line):
+            return await self._agreed(f"Dùng địa chỉ trang lạ “{host}”? Lệnh: {line[:200]}")
+        return True
 
     async def tool_page(self, op: str = "look", n: int = -1) -> dict:
         """What can be clicked in the window in front, then a click on one of
@@ -1068,6 +1102,8 @@ class LiveAgent:
                 return {"ok": False, "error": "có thể không hoàn tác được, bạn tự bấm nhé"}
             if self.s.mode != "drive":
                 return {"ok": False, "error": "chế độ thử: không bấm"}
+            if guard.on() and guard.yes_button(label) and not await self._agreed(f"Bấm nút “{label[:80]}”?"):
+                return {"ok": False, "error": DECLINED, "declined": True}
             before = _before_acting(self)
             result = await asyncio.to_thread(getattr(self, "page_from", webpage).click, seen, n)
             self.last_act_t = self.s.clock.now()
@@ -1097,6 +1133,9 @@ class LiveAgent:
         )
         if refused:
             return {"ok": False, "error": refused}
+        if guard.on() and (host := guard.typed_stranger(task)):
+            if not await self._agreed(f"Việc trên web nhắc tới trang lạ “{host}”, cho làm? Việc: {task[:200]}"):
+                return {"ok": False, "error": DECLINED, "declined": True}
         self.web_job = asyncio.create_task(self._web(task.strip()))
         self.tasks.add(self.web_job)  # stopping the session stops it too
         self.web_job.add_done_callback(self.tasks.discard)
@@ -1253,6 +1292,10 @@ class LiveAgent:
         if s.mode != "drive":
             await s.emit("say", text=f"(chạy thử) KHÔNG mở {what}: chế độ {s.mode}"[:300])
             return {"ok": False, "error": f"{s.mode} mode: nothing was opened. Tell the user; do not retry."}
+        if guard.on() and (host := guard.stranger(name)):
+            if not await self._agreed(f"Mở trang lạ “{host}”? Địa chỉ: {name[:200]}"):
+                await s.emit("say", text=f"Không mở {host}: bạn chưa đồng ý"[:300])
+                return {"ok": False, "error": DECLINED, "declined": True}
         await asyncio.to_thread(desktop.close_overview)
         raised = await asyncio.to_thread(desktop.bring_up, steps)
         if raised:
